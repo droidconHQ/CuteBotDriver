@@ -94,6 +94,12 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
             return
         }
 
+        if trimmed.contains(":") && UUID(uuidString: trimmed) == nil {
+            targetIdentifier = ""
+            connectionStatus = "iOS uses 5-letter Robot ID (e.g. povap) or Scanner, not MAC"
+            return
+        }
+
         // 1. If it's a UUID string, check if already known to system
         if let uuid = UUID(uuidString: trimmed) {
             let known = centralManager.retrievePeripherals(withIdentifiers: [uuid])
@@ -198,9 +204,8 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
 
             let isUUIDMatch = uuid == target
             let isNameMatch = !name.isEmpty && (name.contains(target) || target.contains(name))
-            let isMacFormat = target.contains(":") || target.contains("-")
 
-            if isUUIDMatch || isNameMatch || isMacFormat {
+            if isUUIDMatch || isNameMatch {
                 connect(to: peripheral)
             }
         }

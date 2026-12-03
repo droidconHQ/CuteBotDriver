@@ -7,7 +7,7 @@ struct ContentView: View {
     @State private var driveSpeed: Double = 60
     @AppStorage("cutebot_steering_trim") private var steeringTrim: Double = 0
     @State private var showingDeviceSheet = false
-    @State private var deviceAddress: String = "C1:CA:09:FC:A1:30"
+    @State private var deviceAddress: String = ""
 
     // Live Telemetry Readings
     @State private var distReading: String = "--"
@@ -66,18 +66,24 @@ struct ContentView: View {
 
                         // Connection Card (Like-for-like with Android / Flutter)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Robot MAC Address / Device ID")
+                            Text("Robot 5-Letter ID or UUID")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
 
-                            TextField("e.g. C1:CA:09:FC:A1:30 or [povap]", text: $deviceAddress)
+                            TextField("e.g. povap (or leave blank to scan)", text: $deviceAddress)
                                 .textFieldStyle(.roundedBorder)
                                 .autocapitalization(.none)
                                 .disableAutocorrection(true)
                         }
 
                         Button(action: {
-                            controller.connect(toAddressOrName: deviceAddress)
+                            let trimmed = deviceAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty {
+                                controller.startScanning()
+                                showingDeviceSheet = true
+                            } else {
+                                controller.connect(toAddressOrName: trimmed)
+                            }
                         }) {
                             Text(controller.isConnected ? "Reconnect to Robot" : "Connect to Robot")
                                 .frame(maxWidth: .infinity)

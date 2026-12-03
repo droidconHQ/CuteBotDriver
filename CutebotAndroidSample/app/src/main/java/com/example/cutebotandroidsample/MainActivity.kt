@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
     private var brownoutWarning by mutableStateOf<String?>(null)
 
     // MAC address of the robot you are connecting to
-    var deviceAddress by mutableStateOf("C1:CA:09:FC:A1:30")
+    var deviceAddress by mutableStateOf("")
 
     // Live Sensor Telemetry State (Updated via CutebotController.onTelemetry)
     private var telemetryDistance by mutableStateOf("--")
@@ -177,12 +177,28 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("MissingPermission")
     private fun connectToRobot(address: String) {
+        val normalized = address.trim().uppercase()
+        if (normalized.isEmpty()) {
+            connectionStatus = "Enter Robot MAC Address"
+            return
+        }
+
         val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         val adapter = bluetoothManager.adapter
-        val device = adapter.getRemoteDevice(address)
+        if (adapter == null || !adapter.isEnabled) {
+            connectionStatus = "Bluetooth is Off"
+            return
+        }
 
-        connectionStatus = "Connecting..."
-        device.connectGatt(this, false, gattCallback)
+        try {
+            val device = adapter.getRemoteDevice(normalized)
+            connectionStatus = "Connecting..."
+            device.connectGatt(this, false, gattCallback)
+        } catch (_: IllegalArgumentException) {
+            connectionStatus = "Invalid MAC format (AA:BB:CC:DD:EE:FF)"
+        } catch (_: SecurityException) {
+            connectionStatus = "Bluetooth permission denied!"
+        }
     }
 
     @Composable
@@ -246,6 +262,7 @@ class MainActivity : ComponentActivity() {
                 value = deviceAddress,
                 onValueChange = { deviceAddress = it },
                 label = { Text("Robot MAC Address") },
+                placeholder = { Text("e.g. C1:CA:09:FC:A1:30") },
                 modifier = Modifier.fillMaxWidth()
             )
 

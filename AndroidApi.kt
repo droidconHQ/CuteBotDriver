@@ -231,14 +231,19 @@ object CutebotController {
         }
         android.util.Log.d("BLE", "Transmitting: $command")
         val payload = "$command#".toByteArray(Charsets.UTF_8)
+        val writeType = if ((rxChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            activeGatt.writeCharacteristic(rxChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            activeGatt.writeCharacteristic(rxChar, payload, writeType)
         } else {
             @Suppress("DEPRECATION")
             rxChar.value = payload
             @Suppress("DEPRECATION")
-            rxChar.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            rxChar.writeType = writeType
             @Suppress("DEPRECATION")
             activeGatt.writeCharacteristic(rxChar)
         }

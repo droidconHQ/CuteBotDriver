@@ -10,6 +10,8 @@ let hasTare = false
 let autoStraightActive = false
 let autoStraightSpeed = 50
 let uartRxBuffer = ""
+let isPlayingAudio = false
+let isUpdatingDisplay = false
 
 // Initialize Underglow NeoPixels (Pin 15 on Cutebot, 2 RGB LEDs)
 let strip = neopixel.create(DigitalPin.P15, 2, NeoPixelMode.RGB)
@@ -88,21 +90,51 @@ function setMotors(l: number, r: number): void {
     cuteBot.motors(leftSpeed, rightSpeed)
 }
 
+function sendUart(msg: string): void {
+    if (msg.length <= 20) {
+        bluetooth.uartWriteString(msg)
+        return
+    }
+    for (let i = 0; i < msg.length; i += 20) {
+        let len = msg.length - i
+        if (len > 20) len = 20
+        bluetooth.uartWriteString(msg.substr(i, len))
+    }
+}
+
 function playToneAsync(freq: number, dur: number): void {
+    if (isPlayingAudio) return
+    isPlayingAudio = true
     control.inBackground(function () {
         music.playTone(freq, dur)
+        isPlayingAudio = false
     })
 }
 
-function showIconAsync(icon: IconNames): void {
+function showIconAsync(icon: IconNames, force: boolean = false): void {
+    if (isUpdatingDisplay && !force) return
+    isUpdatingDisplay = true
     control.inBackground(function () {
         basic.showIcon(icon)
+        isUpdatingDisplay = false
     })
 }
 
 function showStringAsync(msg: string): void {
+    if (isUpdatingDisplay) return
+    isUpdatingDisplay = true
     control.inBackground(function () {
         basic.showString(msg)
+        isUpdatingDisplay = false
+    })
+}
+
+function clearScreenAsync(): void {
+    if (isUpdatingDisplay) return
+    isUpdatingDisplay = true
+    control.inBackground(function () {
+        basic.clearScreen()
+        isUpdatingDisplay = false
     })
 }
 
@@ -136,7 +168,7 @@ control.inBackground(function () {
 // BLE Lifecycle & Safety Fail-Safe
 // ==========================================
 bluetooth.startUartService()
-showIconAsync(IconNames.Happy)
+showIconAsync(IconNames.Happy, true)
 
 bluetooth.onBluetoothDisconnected(function () {
     stopAutoStraight()
@@ -148,11 +180,12 @@ bluetooth.onBluetoothDisconnected(function () {
     strip.clear()
     strip.show()
     music.stopAllSounds()
-    showIconAsync(IconNames.Sad)
+    isPlayingAudio = false
+    showIconAsync(IconNames.Sad, true)
 })
 
 bluetooth.onBluetoothConnected(function () {
-    showIconAsync(IconNames.Happy)
+    showIconAsync(IconNames.Happy, true)
 })
 
 // ==========================================
@@ -166,30 +199,30 @@ function handleTelemetryQuery(cmd: string): void {
         let az = input.acceleration(Dimension.Z)
         let light = input.lightLevel()
         let temp = input.temperature()
-        bluetooth.uartWriteString(
+        sendUart(
             "ALL:" + cachedDistance + "," + lineStatus + "," +
             ax + "," + ay + "," + az + "," + light + "," + temp + "#\n"
         )
     } else if (cmd == "?DIST") {
-        bluetooth.uartWriteString("DIST:" + cachedDistance + "#\n")
+        sendUart("DIST:" + cachedDistance + "#\n")
     } else if (cmd == "?LINE") {
-        bluetooth.uartWriteString("LINE:" + getLineStatus() + "#\n")
+        sendUart("LINE:" + getLineStatus() + "#\n")
     } else if (cmd == "?ACCEL") {
         let ax = input.acceleration(Dimension.X)
         let ay = input.acceleration(Dimension.Y)
         let az = input.acceleration(Dimension.Z)
-        bluetooth.uartWriteString("ACCEL:" + ax + "," + ay + "," + az + "#\n")
+        sendUart("ACCEL:" + ax + "," + ay + "," + az + "#\n")
     } else if (cmd == "?LIGHT") {
-        bluetooth.uartWriteString("LIGHT:" + input.lightLevel() + "#\n")
+        sendUart("LIGHT:" + input.lightLevel() + "#\n")
     } else if (cmd == "?TEMP") {
-        bluetooth.uartWriteString("TEMP:" + input.temperature() + "#\n")
+        sendUart("TEMP:" + input.temperature() + "#\n")
     } else if (cmd == "?YAW" || cmd == "?HEADING") {
-        bluetooth.uartWriteString("YAW:" + getRelativeYaw() + "#\n")
+        sendUart("YAW:" + getRelativeYaw() + "#\n")
     } else if (cmd == "?MAG") {
         let mx = Math.round(input.magneticForce(Dimension.X))
         let my = Math.round(input.magneticForce(Dimension.Y))
         let mz = Math.round(input.magneticForce(Dimension.Z))
-        bluetooth.uartWriteString("MAG:" + mx + "," + my + "," + mz + "#\n")
+        sendUart("MAG:" + mx + "," + my + "," + mz + "#\n")
     }
 }
 
@@ -320,11 +353,12 @@ function processCommand(rawInput: string): void {
             }
         } else if (cmd == "MUTE") {
             music.stopAllSounds()
+            isPlayingAudio = false
         }
     } else if (firstChar == 65) { // 'A' (AUTO_STRAIGHT)
         if (cmd == "AUTO_STRAIGHT") {
             let spd = arg1 >= 0 ? clampSpeed(parseIntArg(rawStr, arg1)) : 50
-            if (spd == 0) {
+            if (spd <= 0) {
                 stopAutoStraight()
                 setMotors(0, 0)
             } else {
@@ -337,7 +371,7 @@ function processCommand(rawInput: string): void {
     } else if (firstChar == 84) { // 'T' (TARE, TONE)
         if (cmd == "TARE") {
             tareHeading()
-            bluetooth.uartWriteString("ZEROED#\n")
+            sendUart("ZEROED#\n")
         } else if (cmd == "TONE" && arg1 >= 0) {
             let arg2 = nextArgStart(rawStr, arg1)
             if (arg2 >= 0) {
@@ -347,7 +381,7 @@ function processCommand(rawInput: string): void {
     } else if (firstChar == 90) { // 'Z' (ZERO_HEADING)
         if (cmd == "ZERO_HEADING") {
             tareHeading()
-            bluetooth.uartWriteString("ZEROED#\n")
+            sendUart("ZEROED#\n")
         }
     } else if (firstChar == 72) { // 'H' (HL, HLL, HLR, HO, HORN)
         handleHeadlightOrHorn(cmd, rawStr, arg1)
@@ -356,6 +390,7 @@ function processCommand(rawInput: string): void {
     } else if (firstChar == 81) { // 'Q' (QUIET)
         if (cmd == "QUIET") {
             music.stopAllSounds()
+            isPlayingAudio = false
         }
     } else if (firstChar == 68) { // 'D' (DISP)
         if (cmd == "DISP" && arg1 >= 0) {
@@ -367,13 +402,11 @@ function processCommand(rawInput: string): void {
         }
     } else if (firstChar == 67) { // 'C' (CLS)
         if (cmd == "CLS") {
-            control.inBackground(function () {
-                basic.clearScreen()
-            })
+            clearScreenAsync()
         }
     } else if (firstChar == 80) { // 'P' (PING)
         if (cmd == "PING") {
-            bluetooth.uartWriteString("PONG#\n")
+            sendUart("PONG#\n")
         }
     }
 }

@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Connect to Cutebot robot over Bluetooth Low Energy to send motor and sensor commands.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Connect to Cutebot robot over Bluetooth Low Energy.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

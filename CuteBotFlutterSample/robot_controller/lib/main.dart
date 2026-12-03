@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -40,9 +41,9 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
   StreamSubscription<CutebotTelemetry>? _telemetrySub;
   StreamSubscription<BluetoothConnectionState>? _connStateSub;
 
-  // MAC address of the robot you are connecting to
+  // Robot 5-letter ID (e.g. povap) or Android MAC address
   final TextEditingController _addressController =
-      TextEditingController(text: "FF:1C:0A:C8:87:BE");
+      TextEditingController(text: "");
 
   double driveSpeed = 60;
   double steeringTrim = 0;
@@ -107,18 +108,85 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
     });
   }
 
-  void connectToRobot() async {
-    // 1. Request Bluetooth permissions at runtime
-    Map<Permission, PermissionStatus> statuses = await [
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-    ].request();
+  Future<BluetoothDevice?> _findDeviceByScan(String target) async {
+    final targetLower = target.toLowerCase();
+    final completer = Completer<BluetoothDevice?>();
+    StreamSubscription<List<ScanResult>>? resultsSub;
+    StreamSubscription<bool>? scanningSub;
 
-    if (statuses[Permission.bluetoothConnect] != PermissionStatus.granted) {
+    resultsSub = FlutterBluePlus.scanResults.listen((results) {
+      if (completer.isCompleted) return;
+      for (final result in results) {
+        final remoteId = result.device.remoteId.str.toLowerCase();
+        final platformName = result.device.platformName.toLowerCase();
+        final advName = result.advertisementData.advName.toLowerCase();
+        if (remoteId == targetLower ||
+            (platformName.isNotEmpty && platformName.contains(targetLower)) ||
+            (advName.isNotEmpty && advName.contains(targetLower))) {
+          completer.complete(result.device);
+          return;
+        }
+      }
+    });
+
+    var scanStarted = false;
+    scanningSub = FlutterBluePlus.isScanning.listen((isScanning) {
+      if (isScanning) {
+        scanStarted = true;
+      } else if (scanStarted && !completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+
+    try {
+      await FlutterBluePlus.startScan(
+        withServices: [Guid(CutebotController.uartServiceUuid)],
+        timeout: const Duration(seconds: 8),
+      );
+      return await completer.future.timeout(
+        const Duration(seconds: 9),
+        onTimeout: () => null,
+      );
+    } finally {
+      await resultsSub.cancel();
+      await scanningSub.cancel();
+      await FlutterBluePlus.stopScan();
+    }
+  }
+
+  void connectToRobot() async {
+    final deviceAddress = _addressController.text.trim();
+    if (deviceAddress.isEmpty) {
       setState(() {
-        connectionStatus = "Permission Denied!";
+        connectionStatus = "Enter robot 5-letter ID or MAC";
       });
       return;
+    }
+
+    final isMac = RegExp(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$').hasMatch(deviceAddress);
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && isMac) {
+      setState(() {
+        connectionStatus = "iOS uses 5-letter Robot ID (e.g. povap), not MAC";
+      });
+      return;
+    }
+
+    // Request Android runtime Bluetooth/Location permissions (iOS uses Info.plist)
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      Map<Permission, PermissionStatus> statuses = await [
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+        Permission.locationWhenInUse,
+      ].request();
+
+      final hasAndroid12Connect = statuses[Permission.bluetoothConnect] == PermissionStatus.granted;
+      final hasLegacyLocation = statuses[Permission.locationWhenInUse] == PermissionStatus.granted;
+      if (!hasAndroid12Connect && !hasLegacyLocation) {
+        setState(() {
+          connectionStatus = "Permission Denied!";
+        });
+        return;
+      }
     }
 
     setState(() {
@@ -126,8 +194,21 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
     });
 
     try {
-      final deviceAddress = _addressController.text.trim();
-      BluetoothDevice device = BluetoothDevice.fromId(deviceAddress);
+      BluetoothDevice? device;
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && isMac) {
+        device = BluetoothDevice.fromId(deviceAddress.toUpperCase());
+      } else {
+        setState(() {
+          connectionStatus = "Scanning for $deviceAddress...";
+        });
+        device = await _findDeviceByScan(deviceAddress);
+        if (device == null) {
+          setState(() {
+            connectionStatus = "Robot '$deviceAddress' not found";
+          });
+          return;
+        }
+      }
 
       await device.connect(autoConnect: false);
 
@@ -247,7 +328,8 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
               TextField(
                 controller: _addressController,
                 decoration: const InputDecoration(
-                  labelText: "Robot MAC Address",
+                  labelText: "Robot 5-Letter ID or MAC (Android)",
+                  hintText: "e.g. povap or C1:CA:09:FC:A1:30",
                   border: OutlineInputBorder(),
                   contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 ),

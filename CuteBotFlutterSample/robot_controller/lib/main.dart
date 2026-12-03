@@ -36,18 +36,22 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
   BluetoothDevice? activeDevice;
   CutebotController? controller;
   String connectionStatus = "Disconnected";
+  String? brownoutWarning;
   StreamSubscription<CutebotTelemetry>? _telemetrySub;
+  StreamSubscription<BluetoothConnectionState>? _connStateSub;
 
   // MAC address of the robot you are connecting to
   final TextEditingController _addressController =
       TextEditingController(text: "FF:1C:0A:C8:87:BE");
 
   double driveSpeed = 60;
+  double steeringTrim = 0;
 
   // Live Telemetry State (Updated via CutebotController.telemetryStream)
   String distReading = "--";
   String lineReading = "--";
-  String compassReading = "--";
+  String yawReading = "--";
+  String magReading = "--";
   String accelReading = "--";
   String lightReading = "--";
   String tempReading = "--";
@@ -55,6 +59,7 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
 
   @override
   void dispose() {
+    _connStateSub?.cancel();
     _telemetrySub?.cancel();
     controller?.dispose();
     _addressController.dispose();
@@ -64,12 +69,30 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
   void _handleTelemetry(CutebotTelemetry event) {
     setState(() {
       switch (event) {
+        case AllTelemetry(
+            :final distanceCm,
+            :final lineDescription,
+            :final accelX,
+            :final accelY,
+            :final accelZ,
+            :final lightLevel,
+            :final temperatureCelsius,
+          ):
+          distReading = "$distanceCm cm";
+          lineReading = lineDescription;
+          accelReading = "$accelX, $accelY, $accelZ";
+          lightReading = "$lightLevel";
+          tempReading = "$temperatureCelsius°C";
         case DistanceTelemetry(:final cm):
           distReading = "$cm cm";
         case LineTelemetry(:final description):
           lineReading = description;
-        case CompassTelemetry(:final degrees):
-          compassReading = "$degrees°";
+        case YawTelemetry(:final degrees):
+          yawReading = "$degrees°";
+        case MagneticForceTelemetry(:final x, :final y, :final z):
+          magReading = "$x, $y, $z µT";
+        case ZeroedTelemetry():
+          yawReading = "0° (Zeroed)";
         case AccelerationTelemetry(:final x, :final y, :final z):
           accelReading = "$x, $y, $z";
         case LightTelemetry(:final level):
@@ -113,19 +136,30 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
         activeDevice = device;
       });
 
-      controller = CutebotController(device);
-      await controller!.init();
+      await controller?.dispose();
+      final newController = CutebotController(device);
+      newController.steeringTrim = steeringTrim.round();
+      newController.onBrownoutWarning = (msg) {
+        if (mounted) {
+          setState(() => brownoutWarning = msg);
+        }
+      };
+      controller = newController;
+      await newController.init();
 
       // Listen for strongly-typed telemetry from CutebotController API
-      _telemetrySub?.cancel();
-      _telemetrySub = controller!.telemetryStream.listen(_handleTelemetry);
+      await _telemetrySub?.cancel();
+      _telemetrySub = newController.telemetryStream.listen(_handleTelemetry);
 
       setState(() {
         connectionStatus = "Ready to Drive";
       });
 
-      device.connectionState.listen((BluetoothConnectionState state) {
+      await _connStateSub?.cancel();
+      _connStateSub = device.connectionState.listen((BluetoothConnectionState state) {
         if (state == BluetoothConnectionState.disconnected) {
+          CutebotController.notifyDisconnected();
+          newController.resetBuffer();
           if (mounted) {
             setState(() {
               connectionStatus = "Disconnected";
@@ -145,6 +179,12 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
   @override
   Widget build(BuildContext context) {
     final isConnected = activeDevice != null;
+    final trimInt = steeringTrim.round();
+    final trimLabel = trimInt > 0
+        ? "+$trimInt (Right)"
+        : trimInt < 0
+            ? "$trimInt (Left)"
+            : "0 (Center)";
 
     return Scaffold(
       appBar: AppBar(
@@ -175,6 +215,34 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
                   ),
                 ],
               ),
+              if (brownoutWarning != null) ...[
+                const SizedBox(height: 10),
+                Card(
+                  color: Colors.orange[50],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(Icons.battery_alert, color: Colors.orange[900]),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            brownoutWarning!,
+                            style: TextStyle(
+                              color: Colors.orange[900],
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() => brownoutWarning = null),
+                          child: const Text("Dismiss"),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               TextField(
                 controller: _addressController,
@@ -207,6 +275,36 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
                 divisions: 8,
                 label: "${driveSpeed.toInt()}%",
                 onChanged: (val) => setState(() => driveSpeed = val),
+              ),
+
+              // Steering Trim Slider (-20..+20)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    "Steering Trim: $trimLabel",
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() => steeringTrim = 0);
+                      controller?.steeringTrim = 0;
+                    },
+                    child: const Text("Reset"),
+                  ),
+                ],
+              ),
+              Slider(
+                value: steeringTrim,
+                min: -20,
+                max: 20,
+                divisions: 40,
+                label: trimLabel,
+                onChanged: (val) {
+                  final rounded = val.roundToDouble();
+                  setState(() => steeringTrim = rounded);
+                  controller?.steeringTrim = rounded.round();
+                },
               ),
               const SizedBox(height: 8),
 
@@ -315,12 +413,19 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
                 runSpacing: 8,
                 alignment: WrapAlignment.center,
                 children: [
+                  ElevatedButton(onPressed: () => controller?.requestAllTelemetry(), child: const Text("?All")),
                   ElevatedButton(onPressed: () => controller?.requestDistance(), child: const Text("?Dist")),
                   ElevatedButton(onPressed: () => controller?.requestLineStatus(), child: const Text("?Line")),
-                  ElevatedButton(onPressed: () => controller?.requestCompass(), child: const Text("?Heading")),
                   ElevatedButton(onPressed: () => controller?.requestAcceleration(), child: const Text("?Accel")),
                   ElevatedButton(onPressed: () => controller?.requestLightLevel(), child: const Text("?Light")),
                   ElevatedButton(onPressed: () => controller?.requestTemperature(), child: const Text("?Temp")),
+                  ElevatedButton(onPressed: () => controller?.tareHeading(), child: const Text("Tare")),
+                  ElevatedButton(onPressed: () => controller?.requestYaw(), child: const Text("?Yaw")),
+                  ElevatedButton(onPressed: () => controller?.requestMagneticForce(), child: const Text("?Mag")),
+                  ElevatedButton(
+                    onPressed: () => controller?.autoStraight(driveSpeed.toInt()),
+                    child: const Text("Auto Straight"),
+                  ),
                   ElevatedButton(onPressed: () => controller?.ping(), child: const Text("Ping")),
                 ],
               ),
@@ -340,7 +445,8 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
                       const Divider(),
                       _buildTelemetryRow("Distance:", distReading),
                       _buildTelemetryRow("Line Tracker:", lineReading),
-                      _buildTelemetryRow("Compass Heading:", compassReading),
+                      _buildTelemetryRow("Relative Yaw:", yawReading),
+                      _buildTelemetryRow("Magnetometer (X,Y,Z):", magReading),
                       _buildTelemetryRow("Accelerometer (X,Y,Z):", accelReading),
                       _buildTelemetryRow("Ambient Light:", lightReading),
                       _buildTelemetryRow("Temperature:", tempReading),

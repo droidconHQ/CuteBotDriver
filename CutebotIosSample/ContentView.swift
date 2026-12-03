@@ -5,17 +5,29 @@ struct ContentView: View {
     @StateObject private var controller = CutebotController()
 
     @State private var driveSpeed: Double = 60
+    @AppStorage("cutebot_steering_trim") private var steeringTrim: Double = 0
     @State private var showingDeviceSheet = false
     @State private var deviceAddress: String = "C1:CA:09:FC:A1:30"
 
     // Live Telemetry Readings
     @State private var distReading: String = "--"
     @State private var lineReading: String = "--"
-    @State private var compassReading: String = "--"
+    @State private var yawReading: String = "--"
+    @State private var magReading: String = "--"
     @State private var accelReading: String = "--"
     @State private var lightReading: String = "--"
     @State private var tempReading: String = "--"
     @State private var pingReading: String = "--"
+
+    private var trimInt: Int {
+        Int(steeringTrim.rounded())
+    }
+
+    private var trimLabel: String {
+        if trimInt > 0 { return "+\(trimInt) (Right)" }
+        if trimInt < 0 { return "\(trimInt) (Left)" }
+        return "0 (Center)"
+    }
 
     var body: some View {
         NavigationView {
@@ -31,6 +43,25 @@ struct ContentView: View {
                                 .font(.subheadline)
                                 .fontWeight(.semibold)
                                 .foregroundColor(controller.isConnected ? .green : .red)
+                        }
+
+                        if let warning = controller.brownoutWarning {
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "battery.25")
+                                    .foregroundColor(.orange)
+                                Text(warning)
+                                    .font(.caption)
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.orange)
+                                Spacer()
+                                Button("Dismiss") {
+                                    controller.dismissBrownoutWarning()
+                                }
+                                .font(.caption)
+                            }
+                            .padding(10)
+                            .background(Color.orange.opacity(0.15))
+                            .cornerRadius(8)
                         }
 
                         // Connection Card (Like-for-like with Android / Flutter)
@@ -58,11 +89,24 @@ struct ContentView: View {
                     .background(Color(UIColor.secondarySystemBackground))
                     .cornerRadius(12)
 
-                    // Speed Control
-                    VStack(alignment: .leading, spacing: 6) {
+                    // Speed & Steering Trim Controls
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Motor Speed: \(Int(driveSpeed))%")
                             .font(.headline)
                         Slider(value: $driveSpeed, in: 20...100, step: 10)
+
+                        HStack {
+                            Text("Steering Trim: \(trimLabel)")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                            Spacer()
+                            Button("Reset") {
+                                steeringTrim = 0
+                                controller.steeringTrim = 0
+                            }
+                            .font(.caption)
+                        }
+                        Slider(value: $steeringTrim, in: -20...20, step: 1)
                     }
                     .padding(.horizontal)
 
@@ -186,9 +230,9 @@ struct ContentView: View {
                             .font(.headline)
 
                         HStack(spacing: 6) {
+                            Button("?All") { controller.requestAllTelemetry() }.buttonStyle(.bordered)
                             Button("?Dist") { controller.requestDistance() }.buttonStyle(.bordered)
                             Button("?Line") { controller.requestLineStatus() }.buttonStyle(.bordered)
-                            Button("?Heading") { controller.requestCompass() }.buttonStyle(.bordered)
                             Button("Ping") { controller.ping() }.buttonStyle(.bordered)
                         }
 
@@ -196,6 +240,13 @@ struct ContentView: View {
                             Button("?Accel") { controller.requestAcceleration() }.buttonStyle(.bordered)
                             Button("?Light") { controller.requestLightLevel() }.buttonStyle(.bordered)
                             Button("?Temp") { controller.requestTemperature() }.buttonStyle(.bordered)
+                        }
+
+                        HStack(spacing: 6) {
+                            Button("Tare") { controller.tareHeading() }.buttonStyle(.bordered)
+                            Button("?Yaw") { controller.requestYaw() }.buttonStyle(.bordered)
+                            Button("?Mag") { controller.requestMagneticForce() }.buttonStyle(.bordered)
+                            Button("Straight") { controller.autoStraight(speed: Int(driveSpeed)) }.buttonStyle(.bordered)
                         }
 
                         // Telemetry Card
@@ -206,7 +257,8 @@ struct ContentView: View {
                             Divider()
                             TelemetryRow(label: "Distance:", value: distReading)
                             TelemetryRow(label: "Line Tracker:", value: lineReading)
-                            TelemetryRow(label: "Compass Heading:", value: compassReading)
+                            TelemetryRow(label: "Relative Yaw:", value: yawReading)
+                            TelemetryRow(label: "Magnetometer (X,Y,Z):", value: magReading)
                             TelemetryRow(label: "Accelerometer (X,Y,Z):", value: accelReading)
                             TelemetryRow(label: "Ambient Light:", value: lightReading)
                             TelemetryRow(label: "Temperature:", value: tempReading)
@@ -233,15 +285,31 @@ struct ContentView: View {
             .sheet(isPresented: $showingDeviceSheet) {
                 DeviceScanSheet(controller: controller, isPresented: $showingDeviceSheet)
             }
+            .onAppear {
+                controller.steeringTrim = trimInt
+            }
+            .onChange(of: steeringTrim) { newValue in
+                controller.steeringTrim = Int(newValue.rounded())
+            }
             .onReceive(controller.$latestTelemetry) { telemetry in
                 guard let telemetry = telemetry else { return }
                 switch telemetry {
+                case .all(let dist, _, let lineDesc, let ax, let ay, let az, let light, let temp):
+                    distReading = "\(dist) cm"
+                    lineReading = lineDesc
+                    accelReading = "\(ax), \(ay), \(az)"
+                    lightReading = "\(light)"
+                    tempReading = "\(temp)°C"
                 case .distance(let cm):
                     distReading = "\(cm) cm"
                 case .lineTracker(_, let desc):
                     lineReading = desc
-                case .compass(let deg):
-                    compassReading = "\(deg)°"
+                case .yaw(let deg):
+                    yawReading = "\(deg)°"
+                case .magneticForce(let x, let y, let z):
+                    magReading = "\(x), \(y), \(z) µT"
+                case .zeroed:
+                    yawReading = "0° (Zeroed)"
                 case .acceleration(let x, let y, let z):
                     accelReading = "\(x), \(y), \(z)"
                 case .lightLevel(let level):

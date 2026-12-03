@@ -14,7 +14,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,11 +26,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
     private var activeGatt: BluetoothGatt? by mutableStateOf(null)
     private var connectionStatus by mutableStateOf("Disconnected")
+    private var brownoutWarning by mutableStateOf<String?>(null)
 
     // MAC address of the robot you are connecting to
     var deviceAddress by mutableStateOf("C1:CA:09:FC:A1:30")
@@ -39,7 +40,8 @@ class MainActivity : ComponentActivity() {
     // Live Sensor Telemetry State (Updated via CutebotController.onTelemetry)
     private var telemetryDistance by mutableStateOf("--")
     private var telemetryLine by mutableStateOf("--")
-    private var telemetryCompass by mutableStateOf("--")
+    private var telemetryYaw by mutableStateOf("--")
+    private var telemetryMag by mutableStateOf("--")
     private var telemetryAccel by mutableStateOf("--")
     private var telemetryLight by mutableStateOf("--")
     private var telemetryTemp by mutableStateOf("--")
@@ -50,20 +52,27 @@ class MainActivity : ComponentActivity() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                connectionStatus = "Connected! Discovering services..."
+                runOnUiThread {
+                    CutebotController.notifyConnected()
+                    connectionStatus = "Connected! Discovering services..."
+                }
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                connectionStatus = "Disconnected"
-                activeGatt = null
-                CutebotController.resetBuffer()
+                runOnUiThread {
+                    connectionStatus = "Disconnected"
+                    activeGatt = null
+                    CutebotController.notifyDisconnected(intentional = false)
+                }
             }
         }
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                connectionStatus = "Ready to Drive"
-                activeGatt = gatt
+                runOnUiThread {
+                    connectionStatus = "Ready to Drive"
+                    activeGatt = gatt
+                }
                 // Automatically subscribe to TX characteristic indications/notifications for telemetry
                 val subResult = CutebotController.enableNotifications(gatt, true)
                 android.util.Log.d("BLE", "enableNotifications result: $subResult")
@@ -99,13 +108,32 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val prefs = getSharedPreferences("cutebot_prefs", Context.MODE_PRIVATE)
+        val savedTrim = prefs.getInt("steering_trim", 0).coerceIn(-20, 20)
+        CutebotController.steeringTrim = savedTrim
+
+        CutebotController.onBrownoutWarning = { message ->
+            runOnUiThread {
+                brownoutWarning = message
+            }
+        }
+
         // Setup telemetry listener from CutebotController API
         CutebotController.onTelemetry = { telemetry ->
             runOnUiThread {
                 when (telemetry) {
+                    is CutebotTelemetry.All -> {
+                        telemetryDistance = "${telemetry.distanceCm} cm"
+                        telemetryLine = telemetry.lineDescription
+                        telemetryAccel = "${telemetry.accelX}, ${telemetry.accelY}, ${telemetry.accelZ}"
+                        telemetryLight = "${telemetry.lightLevel}"
+                        telemetryTemp = "${telemetry.temperatureCelsius}°C"
+                    }
                     is CutebotTelemetry.Distance -> telemetryDistance = "${telemetry.cm} cm"
                     is CutebotTelemetry.LineTracker -> telemetryLine = telemetry.description
-                    is CutebotTelemetry.Compass -> telemetryCompass = "${telemetry.degrees}°"
+                    is CutebotTelemetry.Yaw -> telemetryYaw = "${telemetry.degrees}°"
+                    is CutebotTelemetry.MagneticForce -> telemetryMag = "${telemetry.x}, ${telemetry.y}, ${telemetry.z} µT"
+                    is CutebotTelemetry.Zeroed -> telemetryYaw = "0° (Zeroed)"
                     is CutebotTelemetry.Acceleration -> telemetryAccel = "${telemetry.x}, ${telemetry.y}, ${telemetry.z}"
                     is CutebotTelemetry.LightLevel -> telemetryLight = "${telemetry.level}"
                     is CutebotTelemetry.Temperature -> telemetryTemp = "${telemetry.celsius}°C"
@@ -135,7 +163,13 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    RobotControllerScreen()
+                    RobotControllerScreen(
+                        initialTrim = savedTrim,
+                        onSaveTrim = { trim ->
+                            CutebotController.steeringTrim = trim
+                            prefs.edit().putInt("steering_trim", trim).apply()
+                        }
+                    )
                 }
             }
         }
@@ -152,8 +186,9 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    fun RobotControllerScreen() {
+    fun RobotControllerScreen(initialTrim: Int, onSaveTrim: (Int) -> Unit) {
         var driveSpeed by remember { mutableFloatStateOf(60f) }
+        var steeringTrim by remember { mutableFloatStateOf(initialTrim.toFloat()) }
         val isConnected = activeGatt != null
 
         Column(
@@ -176,6 +211,33 @@ class MainActivity : ComponentActivity() {
                 color = if (isConnected) Color(0xFF2E7D32) else Color(0xFFC62828),
                 fontWeight = FontWeight.SemiBold
             )
+
+            brownoutWarning?.let { warning ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = warning,
+                            color = Color(0xFFE65100),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { brownoutWarning = null }) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -208,6 +270,39 @@ class MainActivity : ComponentActivity() {
                 onValueChange = { driveSpeed = it },
                 valueRange = 20f..100f,
                 steps = 7,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Steering Trim Slider (-20 Left .. +20 Right)
+            val trimInt = steeringTrim.roundToInt()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Steering Trim: ${if (trimInt > 0) "+$trimInt (Right)" else if (trimInt < 0) "$trimInt (Left)" else "0 (Center)"}",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                TextButton(
+                    onClick = {
+                        steeringTrim = 0f
+                        onSaveTrim(0)
+                    }
+                ) {
+                    Text("Reset")
+                }
+            }
+            Slider(
+                value = steeringTrim,
+                onValueChange = {
+                    val rounded = it.roundToInt().coerceIn(-20, 20)
+                    steeringTrim = rounded.toFloat()
+                    onSaveTrim(rounded)
+                },
+                valueRange = -20f..20f,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -315,14 +410,14 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
+                Button(onClick = { activeGatt?.let { CutebotController.requestAllTelemetry(it) } }) {
+                    Text("?All")
+                }
                 Button(onClick = { activeGatt?.let { CutebotController.requestDistance(it) } }) {
                     Text("?Dist")
                 }
                 Button(onClick = { activeGatt?.let { CutebotController.requestLineStatus(it) } }) {
                     Text("?Line")
-                }
-                Button(onClick = { activeGatt?.let { CutebotController.requestCompass(it) } }) {
-                    Text("?Heading")
                 }
                 Button(onClick = { activeGatt?.let { CutebotController.ping(it) } }) {
                     Text("Ping")
@@ -346,6 +441,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                Button(onClick = { activeGatt?.let { CutebotController.tareHeading(it) } }) {
+                    Text("Tare")
+                }
+                Button(onClick = { activeGatt?.let { CutebotController.requestYaw(it) } }) {
+                    Text("?Yaw")
+                }
+                Button(onClick = { activeGatt?.let { CutebotController.requestMagneticForce(it) } }) {
+                    Text("?Mag")
+                }
+                Button(onClick = { activeGatt?.let { CutebotController.autoStraight(it, driveSpeed.toInt()) } }) {
+                    Text("Straight")
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             // Telemetry Readout Card
@@ -359,7 +474,8 @@ class MainActivity : ComponentActivity() {
                     Spacer(modifier = Modifier.height(8.dp))
                     TelemetryRow(label = "Distance:", value = telemetryDistance)
                     TelemetryRow(label = "Line Tracker:", value = telemetryLine)
-                    TelemetryRow(label = "Compass Heading:", value = telemetryCompass)
+                    TelemetryRow(label = "Relative Yaw:", value = telemetryYaw)
+                    TelemetryRow(label = "Magnetometer (X,Y,Z):", value = telemetryMag)
                     TelemetryRow(label = "Accelerometer (X,Y,Z):", value = telemetryAccel)
                     TelemetryRow(label = "Ambient Light:", value = telemetryLight)
                     TelemetryRow(label = "Temperature:", value = telemetryTemp)

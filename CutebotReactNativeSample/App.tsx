@@ -11,21 +11,25 @@ import {
   Platform,
   Alert,
 } from 'react-native';
-import { BleManager, Device } from 'react-native-ble-plx';
+import { BleManager } from 'react-native-ble-plx';
 import { CutebotController, CutebotTelemetry } from './ReactNativeApi';
 
 export default function App(): JSX.Element {
   const bleManagerRef = useRef<BleManager | null>(null);
+  const controllerRef = useRef<CutebotController | null>(null);
   const [controller, setController] = useState<CutebotController | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<string>('Disconnected');
   const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [brownoutWarning, setBrownoutWarning] = useState<string | null>(null);
   const [driveSpeed, setDriveSpeed] = useState<number>(60);
+  const [steeringTrim, setSteeringTrim] = useState<number>(0);
   const [deviceAddress, setDeviceAddress] = useState<string>('C1:CA:09:FC:A1:30');
 
   // Live Telemetry State
   const [distReading, setDistReading] = useState<string>('--');
   const [lineReading, setLineReading] = useState<string>('--');
-  const [compassReading, setCompassReading] = useState<string>('--');
+  const [yawReading, setYawReading] = useState<string>('--');
+  const [magReading, setMagReading] = useState<string>('--');
   const [accelReading, setAccelReading] = useState<string>('--');
   const [lightReading, setLightReading] = useState<string>('--');
   const [tempReading, setTempReading] = useState<string>('--');
@@ -34,10 +38,18 @@ export default function App(): JSX.Element {
   useEffect(() => {
     bleManagerRef.current = new BleManager();
     return () => {
-      controller?.destroy();
+      controllerRef.current?.destroy();
       bleManagerRef.current?.destroy();
     };
   }, []);
+
+  const updateSteeringTrim = (nextTrim: number) => {
+    const clamped = Math.max(-20, Math.min(20, nextTrim));
+    setSteeringTrim(clamped);
+    if (controller) {
+      controller.steeringTrim = clamped;
+    }
+  };
 
   const requestPermissions = async (): Promise<boolean> => {
     if (Platform.OS === 'android') {
@@ -63,14 +75,27 @@ export default function App(): JSX.Element {
 
   const handleTelemetry = (telemetry: CutebotTelemetry) => {
     switch (telemetry.type) {
+      case 'all':
+        setDistReading(`${telemetry.distanceCm} cm`);
+        setLineReading(telemetry.lineDescription);
+        setAccelReading(`${telemetry.accelX}, ${telemetry.accelY}, ${telemetry.accelZ}`);
+        setLightReading(`${telemetry.lightLevel}`);
+        setTempReading(`${telemetry.temperatureCelsius}°C`);
+        break;
       case 'distance':
         setDistReading(`${telemetry.cm} cm`);
         break;
       case 'line':
         setLineReading(telemetry.description);
         break;
-      case 'compass':
-        setCompassReading(`${telemetry.degrees}°`);
+      case 'yaw':
+        setYawReading(`${telemetry.degrees}°`);
+        break;
+      case 'mag':
+        setMagReading(`${telemetry.x}, ${telemetry.y}, ${telemetry.z} µT`);
+        break;
+      case 'zeroed':
+        setYawReading('0° (Zeroed)');
         break;
       case 'accel':
         setAccelReading(`${telemetry.x}, ${telemetry.y}, ${telemetry.z}`);
@@ -131,16 +156,22 @@ export default function App(): JSX.Element {
             const connectedDevice = await device.connect();
             setConnectionStatus('Connected! Discovering services...');
 
+            controllerRef.current?.destroy();
             const ctrl = new CutebotController(connectedDevice);
+            ctrl.steeringTrim = steeringTrim;
+            ctrl.onBrownoutWarning = (msg) => setBrownoutWarning(msg);
+            ctrl.onTelemetry = handleTelemetry;
             await ctrl.init();
 
-            ctrl.onTelemetry = handleTelemetry;
-
+            controllerRef.current = ctrl;
             setController(ctrl);
             setIsConnected(true);
             setConnectionStatus('Ready to Drive');
 
             connectedDevice.onDisconnected(() => {
+              CutebotController.notifyDisconnected(false);
+              ctrl.resetBuffer();
+              controllerRef.current = null;
               setConnectionStatus('Disconnected');
               setIsConnected(false);
               setController(null);
@@ -153,6 +184,13 @@ export default function App(): JSX.Element {
     );
   };
 
+  const trimLabel =
+    steeringTrim > 0
+      ? `+${steeringTrim} (Right)`
+      : steeringTrim < 0
+      ? `${steeringTrim} (Left)`
+      : '0 (Center)';
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -164,6 +202,15 @@ export default function App(): JSX.Element {
           ]}>
           Status: {connectionStatus}
         </Text>
+
+        {brownoutWarning && (
+          <View style={styles.brownoutBanner}>
+            <Text style={styles.brownoutText}>{brownoutWarning}</Text>
+            <TouchableOpacity onPress={() => setBrownoutWarning(null)}>
+              <Text style={styles.dismissText}>Dismiss</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Connection Card (Like-for-like with Android / Flutter) */}
         <View style={styles.connectionCard}>
@@ -206,6 +253,44 @@ export default function App(): JSX.Element {
                 </Text>
               </TouchableOpacity>
             ))}
+          </View>
+        </View>
+
+        {/* Steering Trim Controls (-20..+20) */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Steering Trim: {trimLabel}</Text>
+          <View style={styles.speedRow}>
+            <TouchableOpacity
+              style={styles.speedButton}
+              onPress={() => updateSteeringTrim(steeringTrim - 5)}>
+              <Text style={styles.speedButtonText}>-5</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.speedButton}
+              onPress={() => updateSteeringTrim(steeringTrim - 1)}>
+              <Text style={styles.speedButtonText}>-1</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.speedButton, steeringTrim === 0 && styles.speedButtonActive]}
+              onPress={() => updateSteeringTrim(0)}>
+              <Text
+                style={[
+                  styles.speedButtonText,
+                  steeringTrim === 0 && styles.speedButtonTextActive,
+                ]}>
+                Reset (0)
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.speedButton}
+              onPress={() => updateSteeringTrim(steeringTrim + 1)}>
+              <Text style={styles.speedButtonText}>+1</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.speedButton}
+              onPress={() => updateSteeringTrim(steeringTrim + 5)}>
+              <Text style={styles.speedButtonText}>+5</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -345,6 +430,11 @@ export default function App(): JSX.Element {
           <View style={styles.buttonRow}>
             <TouchableOpacity
               style={styles.queryButton}
+              onPress={() => controller?.requestAllTelemetry()}>
+              <Text style={styles.queryButtonText}>?All</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.queryButton}
               onPress={() => controller?.requestDistance()}>
               <Text style={styles.queryButtonText}>?Dist</Text>
             </TouchableOpacity>
@@ -352,11 +442,6 @@ export default function App(): JSX.Element {
               style={styles.queryButton}
               onPress={() => controller?.requestLineStatus()}>
               <Text style={styles.queryButtonText}>?Line</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.queryButton}
-              onPress={() => controller?.requestCompass()}>
-              <Text style={styles.queryButtonText}>?Heading</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.queryButton}
@@ -383,6 +468,29 @@ export default function App(): JSX.Element {
             </TouchableOpacity>
           </View>
 
+          <View style={styles.buttonRow}>
+            <TouchableOpacity
+              style={styles.queryButton}
+              onPress={() => controller?.tareHeading()}>
+              <Text style={styles.queryButtonText}>Tare</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.queryButton}
+              onPress={() => controller?.requestYaw()}>
+              <Text style={styles.queryButtonText}>?Yaw</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.queryButton}
+              onPress={() => controller?.requestMagneticForce()}>
+              <Text style={styles.queryButtonText}>?Mag</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.queryButton}
+              onPress={() => controller?.autoStraight(driveSpeed)}>
+              <Text style={styles.queryButtonText}>Straight</Text>
+            </TouchableOpacity>
+          </View>
+
           {/* Telemetry Card */}
           <View style={styles.telemetryCard}>
             <Text style={styles.telemetryTitle}>Live Telemetry Readings</Text>
@@ -395,8 +503,12 @@ export default function App(): JSX.Element {
               <Text style={styles.telemetryValue}>{lineReading}</Text>
             </View>
             <View style={styles.telemetryRow}>
-              <Text style={styles.telemetryLabel}>Compass Heading:</Text>
-              <Text style={styles.telemetryValue}>{compassReading}</Text>
+              <Text style={styles.telemetryLabel}>Relative Yaw:</Text>
+              <Text style={styles.telemetryValue}>{yawReading}</Text>
+            </View>
+            <View style={styles.telemetryRow}>
+              <Text style={styles.telemetryLabel}>Magnetometer (X,Y,Z):</Text>
+              <Text style={styles.telemetryValue}>{magReading}</Text>
             </View>
             <View style={styles.telemetryRow}>
               <Text style={styles.telemetryLabel}>Accelerometer (X,Y,Z):</Text>
@@ -440,6 +552,30 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 4,
     marginBottom: 16,
+  },
+  brownoutBanner: {
+    width: '100%',
+    backgroundColor: '#FFF3E0',
+    borderColor: '#FFB74D',
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  brownoutText: {
+    flex: 1,
+    color: '#E65100',
+    fontWeight: '600',
+    fontSize: 13,
+    marginRight: 8,
+  },
+  dismissText: {
+    color: '#BF360C',
+    fontWeight: 'bold',
+    fontSize: 13,
   },
   connectionCard: {
     width: '100%',
@@ -506,7 +642,7 @@ const styles = StyleSheet.create({
   },
   speedButton: {
     paddingVertical: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     borderRadius: 6,
     backgroundColor: '#E0E0E0',
   },

@@ -7,6 +7,9 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothStatusCodes
 import android.os.Build
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 // ==========================================
 // Strongly-Typed Telemetry Data Models
@@ -14,10 +17,22 @@ import java.util.UUID
 sealed class CutebotTelemetry {
     data class Distance(val cm: Int) : CutebotTelemetry()
     data class LineTracker(val code: Int, val description: String) : CutebotTelemetry()
-    data class Compass(val degrees: Int) : CutebotTelemetry()
     data class Acceleration(val x: Int, val y: Int, val z: Int) : CutebotTelemetry()
     data class LightLevel(val level: Int) : CutebotTelemetry()
     data class Temperature(val celsius: Int) : CutebotTelemetry()
+    data class Yaw(val degrees: Int) : CutebotTelemetry()
+    data class MagneticForce(val x: Int, val y: Int, val z: Int) : CutebotTelemetry()
+    data class All(
+        val distanceCm: Int,
+        val lineCode: Int,
+        val lineDescription: String,
+        val accelX: Int,
+        val accelY: Int,
+        val accelZ: Int,
+        val lightLevel: Int,
+        val temperatureCelsius: Int
+    ) : CutebotTelemetry()
+    object Zeroed : CutebotTelemetry()
     object Pong : CutebotTelemetry()
     data class Raw(val text: String) : CutebotTelemetry()
 }
@@ -26,10 +41,13 @@ sealed class CutebotTelemetry {
 interface CutebotTelemetryListener {
     fun onDistance(cm: Int) {}
     fun onLineStatus(code: Int, description: String) {}
-    fun onCompass(degrees: Int) {}
     fun onAcceleration(x: Int, y: Int, z: Int) {}
     fun onLightLevel(level: Int) {}
     fun onTemperature(celsius: Int) {}
+    fun onYaw(degrees: Int) {}
+    fun onMagneticForce(x: Int, y: Int, z: Int) {}
+    fun onAllTelemetry(all: CutebotTelemetry.All) {}
+    fun onZeroed() {}
     fun onPong() {}
     fun onRawTelemetry(raw: String) {}
 }
@@ -40,17 +58,175 @@ object CutebotController {
     val UART_TX_CHAR_UUID: UUID = UUID.fromString("6E400002-B5A3-F393-E0A9-E50E24DCCA9E") // Phone receives notifications here
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
 
-    // Callbacks for received telemetry
+    const val BROWNOUT_MESSAGE = "Robot may have experienced a battery brownout. Check AAA batteries!"
+    const val BROWNOUT_WINDOW_MS = 3000L
+    private const val MAX_OTHER_QUEUE_SIZE = 16
+
+    // Callbacks for received telemetry & brownout alerts
     var telemetryListener: CutebotTelemetryListener? = null
     var onTelemetry: ((CutebotTelemetry) -> Unit)? = null
+    var onBrownoutWarning: ((String) -> Unit)? = null
+
+    // Software steering trim (-30..30): positive shifts power left->right (steers right)
+    var steeringTrim: Int = 0
+        set(value) {
+            field = value.coerceIn(-30, 30)
+        }
+
+    // Automated BLE queue throttler settings
+    var throttleIntervalMs: Long = 70L
+    internal var currentTimeProvider: () -> Long = { System.currentTimeMillis() }
+    internal var rawWriteOverride: ((String) -> Unit)? = null
 
     // Internal buffer for BLE packet assembly
     private var rxBuffer = ""
 
-    // Core transmission function
+    // Throttler queue state
+    private val queueLock = Any()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "CutebotBleThrottler").apply { isDaemon = true }
+    }
+    private var lastWriteTimeMs: Long = 0L
+    private var pendingMotorCommand: String? = null
+    private val pendingOtherCommands = ArrayDeque<String>()
+    private var preferOtherNext = false
+    private var activeGattForQueue: BluetoothGatt? = null
+    private var scheduledFlush: ScheduledFuture<*>? = null
+
+    // Brownout state
+    private var lastUnexpectedDisconnectMs: Long? = null
+
+    internal fun isMotorCommand(command: String): Boolean {
+        val cmd = command.substringBefore(",").trim()
+        return cmd == "F" || cmd == "B" || cmd == "L" || cmd == "R" ||
+            cmd == "ML" || cmd == "MR" || cmd == "MS" || cmd == "AUTO_STRAIGHT"
+    }
+
+    internal fun computeTrimmedMotors(
+        speed: Int,
+        forward: Boolean,
+        trim: Int = steeringTrim
+    ): Pair<Int, Int> {
+        val clampedTrim = trim.coerceIn(-30, 30)
+        return if (forward) {
+            val left = (speed + clampedTrim).coerceIn(-100, 100)
+            val right = (speed - clampedTrim).coerceIn(-100, 100)
+            left to right
+        } else {
+            val left = (-speed - clampedTrim).coerceIn(-100, 100)
+            val right = (-speed + clampedTrim).coerceIn(-100, 100)
+            left to right
+        }
+    }
+
+    // Core transmission function (rate-limited & interleaved; emergency stop 'S' bypasses throttle)
+    fun sendRawCommand(gatt: BluetoothGatt?, command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return
+
+        if (trimmed == "S") {
+            synchronized(queueLock) {
+                pendingMotorCommand = null
+                lastWriteTimeMs = currentTimeProvider()
+                activeGattForQueue = gatt
+                if (pendingOtherCommands.isEmpty()) {
+                    scheduledFlush?.cancel(false)
+                    scheduledFlush = null
+                }
+            }
+            writeImmediate(gatt, "S")
+            return
+        }
+
+        var immediateCommand: String? = null
+        synchronized(queueLock) {
+            activeGattForQueue = gatt
+            val now = currentTimeProvider()
+            val elapsed = now - lastWriteTimeMs
+            val hasBacklog = pendingMotorCommand != null || pendingOtherCommands.isNotEmpty()
+
+            if (elapsed >= throttleIntervalMs && !hasBacklog) {
+                lastWriteTimeMs = now
+                immediateCommand = trimmed
+            } else {
+                if (isMotorCommand(trimmed)) {
+                    pendingMotorCommand = trimmed
+                } else {
+                    if (!(trimmed.startsWith("?") && pendingOtherCommands.contains(trimmed))) {
+                        if (pendingOtherCommands.size >= MAX_OTHER_QUEUE_SIZE) {
+                            pendingOtherCommands.removeFirst()
+                        }
+                        pendingOtherCommands.addLast(trimmed)
+                    }
+                }
+                scheduleFlushLocked(maxOf(1L, throttleIntervalMs - elapsed))
+            }
+        }
+
+        immediateCommand?.let { writeImmediate(gatt, it) }
+    }
+
+    private fun scheduleFlushLocked(delayMs: Long) {
+        val current = scheduledFlush
+        if (current != null && !current.isDone) return
+        scheduledFlush = scheduler.schedule({ flushNextCommand() }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    internal fun flushNextCommand() {
+        var nextCmd: String? = null
+        var gattToUse: BluetoothGatt? = null
+
+        synchronized(queueLock) {
+            scheduledFlush = null
+            gattToUse = activeGattForQueue
+            val hasMotor = pendingMotorCommand != null
+            val hasOther = pendingOtherCommands.isNotEmpty()
+
+            if (!hasMotor && !hasOther) return
+
+            val sendOther = when {
+                hasMotor && hasOther -> preferOtherNext
+                hasOther -> true
+                else -> false
+            }
+
+            if (sendOther) {
+                nextCmd = pendingOtherCommands.removeFirst()
+                preferOtherNext = false
+            } else {
+                nextCmd = pendingMotorCommand
+                pendingMotorCommand = null
+                preferOtherNext = true
+            }
+
+            lastWriteTimeMs = currentTimeProvider()
+            if (pendingMotorCommand != null || pendingOtherCommands.isNotEmpty()) {
+                scheduleFlushLocked(maxOf(1L, throttleIntervalMs))
+            }
+        }
+
+        nextCmd?.let { writeImmediate(gattToUse, it) }
+    }
+
+    fun clearCommandQueue() {
+        synchronized(queueLock) {
+            pendingMotorCommand = null
+            pendingOtherCommands.clear()
+            scheduledFlush?.cancel(false)
+            scheduledFlush = null
+            preferOtherNext = false
+            activeGattForQueue = null
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    fun sendRawCommand(gatt: BluetoothGatt, command: String) {
-        val service = gatt.getService(UART_SERVICE_UUID) ?: return
+    private fun writeImmediate(gatt: BluetoothGatt?, command: String) {
+        rawWriteOverride?.let {
+            it.invoke(command)
+            return
+        }
+        val activeGatt = gatt ?: return
+        val service = activeGatt.getService(UART_SERVICE_UUID) ?: return
         val rxChar = service.getCharacteristic(UART_RX_CHAR_UUID) ?: run {
             android.util.Log.e("BLE", "Failed to find RX Characteristic!")
             return
@@ -59,15 +235,38 @@ object CutebotController {
         val payload = "$command#".toByteArray(Charsets.UTF_8)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(rxChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            activeGatt.writeCharacteristic(rxChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         } else {
             @Suppress("DEPRECATION")
             rxChar.value = payload
             @Suppress("DEPRECATION")
             rxChar.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             @Suppress("DEPRECATION")
-            gatt.writeCharacteristic(rxChar)
+            activeGatt.writeCharacteristic(rxChar)
         }
+    }
+
+    // ==========================================
+    // Battery Brownout Detection
+    // ==========================================
+    fun notifyDisconnected(intentional: Boolean = false) {
+        resetBuffer()
+        clearCommandQueue()
+        lastUnexpectedDisconnectMs = if (intentional) null else currentTimeProvider()
+    }
+
+    fun notifyConnected(): Boolean {
+        val prev = lastUnexpectedDisconnectMs
+        lastUnexpectedDisconnectMs = null
+        if (prev != null && (currentTimeProvider() - prev) <= BROWNOUT_WINDOW_MS) {
+            onBrownoutWarning?.invoke(BROWNOUT_MESSAGE)
+            return true
+        }
+        return false
+    }
+
+    fun resetBrownoutState() {
+        lastUnexpectedDisconnectMs = null
     }
 
     // Enable telemetry notifications/indications on the TX characteristic
@@ -91,7 +290,6 @@ object CutebotController {
         }
 
         // micro:bit V2 uses INDICATE (not NOTIFY) on its UART TX characteristic.
-        // We determine whether to write ENABLE_INDICATION_VALUE or ENABLE_NOTIFICATION_VALUE based on characteristic properties.
         val descriptorVal = when {
             !enable -> BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
             (txChar.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0 -> {
@@ -151,42 +349,73 @@ object CutebotController {
         rxBuffer = ""
     }
 
+    private fun describeLineCode(code: Int): String = when (code) {
+        0 -> "White (0)"
+        1 -> "Right Black (1)"
+        2 -> "Left Black (2)"
+        3 -> "Both Black (3)"
+        else -> "Unknown ($code)"
+    }
+
     private fun parsePacket(packet: String): CutebotTelemetry {
         val clean = packet.trim()
         return when {
+            clean.startsWith("ALL:") -> {
+                val parts = clean.removePrefix("ALL:").split(",")
+                val dist = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+                val lineCode = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                val ax = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: 0
+                val ay = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
+                val az = parts.getOrNull(4)?.trim()?.toIntOrNull() ?: 0
+                val light = parts.getOrNull(5)?.trim()?.toIntOrNull() ?: 0
+                val temp = parts.getOrNull(6)?.trim()?.toIntOrNull() ?: 0
+                CutebotTelemetry.All(
+                    distanceCm = dist,
+                    lineCode = lineCode,
+                    lineDescription = describeLineCode(lineCode),
+                    accelX = ax,
+                    accelY = ay,
+                    accelZ = az,
+                    lightLevel = light,
+                    temperatureCelsius = temp
+                )
+            }
             clean.startsWith("DIST:") -> {
-                val cm = clean.removePrefix("DIST:").toIntOrNull() ?: 0
+                val cm = clean.removePrefix("DIST:").trim().toIntOrNull() ?: 0
                 CutebotTelemetry.Distance(cm)
             }
             clean.startsWith("LINE:") -> {
-                val code = clean.removePrefix("LINE:").toIntOrNull() ?: 0
-                val desc = when (code) {
-                    0 -> "White (0)"
-                    1 -> "Right Black (1)"
-                    2 -> "Left Black (2)"
-                    3 -> "Both Black (3)"
-                    else -> "Unknown ($code)"
-                }
-                CutebotTelemetry.LineTracker(code, desc)
+                val code = clean.removePrefix("LINE:").trim().toIntOrNull() ?: 0
+                CutebotTelemetry.LineTracker(code, describeLineCode(code))
             }
-            clean.startsWith("COMPASS:") -> {
-                val deg = clean.removePrefix("COMPASS:").toIntOrNull() ?: 0
-                CutebotTelemetry.Compass(deg)
+            clean.startsWith("YAW:") -> {
+                val deg = clean.removePrefix("YAW:").trim().toIntOrNull() ?: 0
+                CutebotTelemetry.Yaw(deg)
+            }
+            clean.startsWith("MAG:") -> {
+                val coords = clean.removePrefix("MAG:").split(",")
+                val x = coords.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+                val y = coords.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                val z = coords.getOrNull(2)?.trim()?.toIntOrNull() ?: 0
+                CutebotTelemetry.MagneticForce(x, y, z)
             }
             clean.startsWith("ACCEL:") -> {
                 val coords = clean.removePrefix("ACCEL:").split(",")
-                val x = coords.getOrNull(0)?.toIntOrNull() ?: 0
-                val y = coords.getOrNull(1)?.toIntOrNull() ?: 0
-                val z = coords.getOrNull(2)?.toIntOrNull() ?: 0
+                val x = coords.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+                val y = coords.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                val z = coords.getOrNull(2)?.trim()?.toIntOrNull() ?: 0
                 CutebotTelemetry.Acceleration(x, y, z)
             }
             clean.startsWith("LIGHT:") -> {
-                val level = clean.removePrefix("LIGHT:").toIntOrNull() ?: 0
+                val level = clean.removePrefix("LIGHT:").trim().toIntOrNull() ?: 0
                 CutebotTelemetry.LightLevel(level)
             }
             clean.startsWith("TEMP:") -> {
-                val temp = clean.removePrefix("TEMP:").toIntOrNull() ?: 0
+                val temp = clean.removePrefix("TEMP:").trim().toIntOrNull() ?: 0
                 CutebotTelemetry.Temperature(temp)
+            }
+            clean.startsWith("ZEROED") -> {
+                CutebotTelemetry.Zeroed
             }
             clean.startsWith("PONG") -> {
                 CutebotTelemetry.Pong
@@ -202,10 +431,13 @@ object CutebotController {
         when (telemetry) {
             is CutebotTelemetry.Distance -> l.onDistance(telemetry.cm)
             is CutebotTelemetry.LineTracker -> l.onLineStatus(telemetry.code, telemetry.description)
-            is CutebotTelemetry.Compass -> l.onCompass(telemetry.degrees)
             is CutebotTelemetry.Acceleration -> l.onAcceleration(telemetry.x, telemetry.y, telemetry.z)
             is CutebotTelemetry.LightLevel -> l.onLightLevel(telemetry.level)
             is CutebotTelemetry.Temperature -> l.onTemperature(telemetry.celsius)
+            is CutebotTelemetry.Yaw -> l.onYaw(telemetry.degrees)
+            is CutebotTelemetry.MagneticForce -> l.onMagneticForce(telemetry.x, telemetry.y, telemetry.z)
+            is CutebotTelemetry.All -> l.onAllTelemetry(telemetry)
+            is CutebotTelemetry.Zeroed -> l.onZeroed()
             is CutebotTelemetry.Pong -> l.onPong()
             is CutebotTelemetry.Raw -> l.onRawTelemetry(telemetry.text)
         }
@@ -214,10 +446,28 @@ object CutebotController {
     // ==========================================
     // Movement Controls
     // ==========================================
-    fun moveForward(gatt: BluetoothGatt, speed: Int = 50) =
-        if (speed == 50) sendRawCommand(gatt, "F") else sendRawCommand(gatt, "F,$speed")
-    fun moveBackward(gatt: BluetoothGatt, speed: Int = 50) =
-        if (speed == 50) sendRawCommand(gatt, "B") else sendRawCommand(gatt, "B,$speed")
+    fun moveForward(gatt: BluetoothGatt, speed: Int = 50) {
+        if (steeringTrim != 0) {
+            val (left, right) = computeTrimmedMotors(speed, forward = true)
+            sendRawCommand(gatt, "MS,$left,$right")
+        } else if (speed == 50) {
+            sendRawCommand(gatt, "F")
+        } else {
+            sendRawCommand(gatt, "F,$speed")
+        }
+    }
+
+    fun moveBackward(gatt: BluetoothGatt, speed: Int = 50) {
+        if (steeringTrim != 0) {
+            val (left, right) = computeTrimmedMotors(speed, forward = false)
+            sendRawCommand(gatt, "MS,$left,$right")
+        } else if (speed == 50) {
+            sendRawCommand(gatt, "B")
+        } else {
+            sendRawCommand(gatt, "B,$speed")
+        }
+    }
+
     fun turnLeft(gatt: BluetoothGatt, speed: Int = 50) =
         if (speed == 50) sendRawCommand(gatt, "L") else sendRawCommand(gatt, "L,$speed")
     fun turnRight(gatt: BluetoothGatt, speed: Int = 50) =
@@ -228,6 +478,10 @@ object CutebotController {
     fun setLeftMotor(gatt: BluetoothGatt, speed: Int) = sendRawCommand(gatt, "ML,$speed")
     fun setRightMotor(gatt: BluetoothGatt, speed: Int) = sendRawCommand(gatt, "MR,$speed")
     fun setMotorSpeeds(gatt: BluetoothGatt, left: Int, right: Int) = sendRawCommand(gatt, "MS,$left,$right")
+
+    // Heading stabilization & tare
+    fun tareHeading(gatt: BluetoothGatt) = sendRawCommand(gatt, "TARE")
+    fun autoStraight(gatt: BluetoothGatt, speed: Int = 50) = sendRawCommand(gatt, "AUTO_STRAIGHT,$speed")
 
     // ==========================================
     // Headlights & Underglow (RGB: 0 to 255)
@@ -260,9 +514,11 @@ object CutebotController {
     // ==========================================
     // Sensor Requests
     // ==========================================
+    fun requestAllTelemetry(gatt: BluetoothGatt) = sendRawCommand(gatt, "?ALL")
     fun requestDistance(gatt: BluetoothGatt) = sendRawCommand(gatt, "?DIST")
     fun requestLineStatus(gatt: BluetoothGatt) = sendRawCommand(gatt, "?LINE")
-    fun requestCompass(gatt: BluetoothGatt) = sendRawCommand(gatt, "?COMPASS")
+    fun requestYaw(gatt: BluetoothGatt) = sendRawCommand(gatt, "?YAW")
+    fun requestMagneticForce(gatt: BluetoothGatt) = sendRawCommand(gatt, "?MAG")
     fun requestAcceleration(gatt: BluetoothGatt) = sendRawCommand(gatt, "?ACCEL")
     fun requestLightLevel(gatt: BluetoothGatt) = sendRawCommand(gatt, "?LIGHT")
     fun requestTemperature(gatt: BluetoothGatt) = sendRawCommand(gatt, "?TEMP")

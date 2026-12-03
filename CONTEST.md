@@ -85,8 +85,8 @@ Raw driving speed is only half the battle. Our judges will award **bonus seconds
 
 ### 1. 📡 Two-Way Telemetry & Autonomous Assist (Up to -10s)
 * **Line Tracking Assist / Autonomous Steering:** Use the bottom infrared line sensors (`?LINE`) to stay centered on the track lines printed on the floor or implement an automated line-following lap.
-* **Heading Stabilization:** Use motor balancing (`MS,left,right`) or sensor feedback to maintain a straight line down the straightaways. *(Note: Because the micro:bit is slotted vertically in the Cutebot and sits directly above the DC drive motors, magnetometer compass readings `?COMPASS` are noisy and unreliable. We strongly recommend using the infrared line sensors `?LINE` or calibrated differential motor speeds `MS` for straight-line tracking).*
-* **Telemetry Dashboard:** Display real-time gauges for line sensor status (`?LINE`), battery/temperature (`?TEMP`), ambient light (`?LIGHT`), or accelerometer g-forces (`?ACCEL`).
+* **Heading Stabilization:** Use `TARE#` / `?YAW#`, `AUTO_STRAIGHT,[speed]#`, calibrated differential motor speeds (`MS,left,right`), or the built-in steering trim slider to maintain a straight line down the straightaways. *(We also strongly recommend using the infrared line sensors `?LINE` for track-edge detection).*
+* **Telemetry Dashboard:** Display real-time gauges using `?ALL#` (batch distance, line, accel, light, temp), relative yaw (`?YAW`), or raw magnetometer (`?MAG`).
 * **Telemetry Speedometer & Latency Tracking:** Measure connection ping (`PING`) and estimate vehicle speed/drift using onboard sensors.
 
 ### 2. 🚨 Illumination & Signaling (Up to -5s)
@@ -143,6 +143,8 @@ All commands sent to the **RX Characteristic** must end with a hash symbol (`#`)
 | `ML,[speed]` | Set individual Left Motor speed (-100 to 100) | `ML,70#` |
 | `MR,[speed]` | Set individual Right Motor speed (-100 to 100) | `MR,70#` |
 | `MS,[left],[right]` | Set dual Motor differential steering (-100 to 100) | `MS,60,90#` (curve right) |
+| `TARE` or `ZERO_HEADING` | Zero the relative yaw reference angle (responds `ZEROED#\n`) | `TARE#` |
+| `AUTO_STRAIGHT,[speed]` | Zero yaw and hold a straight line automatically | `AUTO_STRAIGHT,60#` |
 
 ### 2. Headlights & Underglow LEDs
 | Command | Description | Example |
@@ -176,9 +178,11 @@ Send query to RX (`#`); receive asynchronous notification on TX (`#\n`):
 
 | Query | Description | Incoming Response Format | Example |
 | :--- | :--- | :--- | :--- |
-| `?DIST#` | Ultrasonic distance sensor in centimeters | `DIST:[cm]#\n` | `DIST:28#\n` |
+| `?ALL#` | Batch distance, line, accel, light, and temp | `ALL:[d],[l],[ax],[ay],[az],[lt],[t]#\n` | `ALL:28,3,0,12,1018,140,23#\n` |
+| `?DIST#` | Cached ultrasonic distance sensor in centimeters | `DIST:[cm]#\n` | `DIST:28#\n` |
 | `?LINE#` | Infrared line sensor (0=white, 1=R, 2=L, 3=both) | `LINE:[code]#\n` | `LINE:3#\n` |
-| `?COMPASS#` | Magnetometer compass heading (0° - 359°) | `COMPASS:[deg]#\n` | `COMPASS:182#\n` |
+| `?YAW#` or `?HEADING#` | Relative yaw drift from last `TARE#` (-179° to +180°) | `YAW:[deg]#\n` | `YAW:-12#\n` |
+| `?MAG#` | Raw magnetometer vector (X, Y, Z in µT) | `MAG:[x],[y],[z]#\n` | `MAG:-18,42,310#\n` |
 | `?ACCEL#` | 3-axis accelerometer (X, Y, Z mg forces) | `ACCEL:[x],[y],[z]#\n` | `ACCEL:0,12,1018#\n` |
 | `?LIGHT#` | Ambient light sensor level (0 - 255) | `LIGHT:[level]#\n` | `LIGHT:140#\n` |
 | `?TEMP#` | Onboard temperature sensor in °C | `TEMP:[celsius]#\n` | `TEMP:23#\n` |

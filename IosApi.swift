@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CoreBluetooth
 
 // ==========================================
@@ -7,10 +8,22 @@ import CoreBluetooth
 public enum CutebotTelemetry: Equatable {
     case distance(cm: Int)
     case lineTracker(code: Int, description: String)
-    case compass(degrees: Int)
     case acceleration(x: Int, y: Int, z: Int)
     case lightLevel(level: Int)
     case temperature(celsius: Int)
+    case yaw(degrees: Int)
+    case magneticForce(x: Int, y: Int, z: Int)
+    case all(
+        distanceCm: Int,
+        lineCode: Int,
+        lineDescription: String,
+        accelX: Int,
+        accelY: Int,
+        accelZ: Int,
+        lightLevel: Int,
+        temperatureCelsius: Int
+    )
+    case zeroed
     case pong
     case raw(text: String)
 }
@@ -23,18 +36,44 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
     public static let uartRxUUID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E") // Phone writes here
     public static let uartTxUUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E") // Phone receives notifications here
 
+    public static let brownoutMessage = "Robot may have experienced a battery brownout. Check AAA batteries!"
+    public static let brownoutWindowSeconds: TimeInterval = 3.0
+    private static let maxOtherQueueSize = 16
+
     @Published public var connectionStatus: String = "Disconnected"
     @Published public var isConnected: Bool = false
     @Published public var discoveredPeripherals: [CBPeripheral] = []
     @Published public var latestTelemetry: CutebotTelemetry?
+    @Published public var brownoutWarning: String? = nil
+    @Published public var steeringTrim: Int = 0 {
+        didSet {
+            let clamped = min(30, max(-30, steeringTrim))
+            if steeringTrim != clamped {
+                steeringTrim = clamped
+            }
+        }
+    }
 
+    public var throttleIntervalMs: Int = 70
     public var onTelemetry: ((CutebotTelemetry) -> Void)?
+    public var onBrownoutWarning: ((String) -> Void)?
 
     private var centralManager: CBCentralManager!
     private var targetPeripheral: CBPeripheral?
     private var rxCharacteristic: CBCharacteristic? // Write
     private var txCharacteristic: CBCharacteristic? // Notify
     private var rxBuffer: String = ""
+
+    // Throttler queue state
+    private var lastWriteTime: Date? = nil
+    private var pendingMotorCommand: String? = nil
+    private var pendingOtherCommands: [String] = []
+    private var preferOtherNext: Bool = false
+    private var flushWorkItem: DispatchWorkItem? = nil
+
+    // Brownout tracking state
+    private var isIntentionalDisconnect: Bool = false
+    private var lastUnexpectedDisconnectDate: Date? = nil
 
     public override init() {
         super.init()
@@ -90,6 +129,7 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
 
     public func connect(to peripheral: CBPeripheral) {
         stopScanning()
+        isIntentionalDisconnect = false
         targetPeripheral = peripheral
         targetPeripheral?.delegate = self
         connectionStatus = "Connecting to \(peripheral.name ?? "micro:bit")..."
@@ -97,13 +137,28 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
     }
 
     public func disconnect() {
+        isIntentionalDisconnect = true
+        lastUnexpectedDisconnectDate = nil
         if let targetPeripheral = targetPeripheral {
             centralManager.cancelPeripheralConnection(targetPeripheral)
         }
         resetState()
     }
 
+    public func dismissBrownoutWarning() {
+        brownoutWarning = nil
+    }
+
+    public func clearCommandQueue() {
+        flushWorkItem?.cancel()
+        flushWorkItem = nil
+        pendingMotorCommand = nil
+        pendingOtherCommands.removeAll()
+        preferOtherNext = false
+    }
+
     private func resetState() {
+        clearCommandQueue()
         rxCharacteristic = nil
         txCharacteristic = nil
         rxBuffer = ""
@@ -152,6 +207,16 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        if let prev = lastUnexpectedDisconnectDate {
+            let elapsed = Date().timeIntervalSince(prev)
+            lastUnexpectedDisconnectDate = nil
+            if elapsed <= CutebotController.brownoutWindowSeconds {
+                DispatchQueue.main.async { [weak self] in
+                    self?.brownoutWarning = CutebotController.brownoutMessage
+                    self?.onBrownoutWarning?(CutebotController.brownoutMessage)
+                }
+            }
+        }
         isConnected = true
         connectionStatus = "Connected! Discovering services..."
         peripheral.discoverServices([CutebotController.uartServiceUUID])
@@ -163,6 +228,10 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if !isIntentionalDisconnect {
+            lastUnexpectedDisconnectDate = Date()
+        }
+        isIntentionalDisconnect = false
         resetState()
         connectionStatus = "Disconnected"
     }
@@ -183,8 +252,6 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
             } else if characteristic.uuid == CutebotController.uartTxUUID {
                 txCharacteristic = characteristic
                 // Automatically subscribe to TX indications/notifications.
-                // Note: BBC micro:bit V2 uses INDICATE on TX. CoreBluetooth automatically inspects
-                // characteristic properties and sets the appropriate CCCD bit (0x02 for indicate) via setNotifyValue.
                 peripheral.setNotifyValue(true, for: characteristic)
             }
         }
@@ -226,37 +293,66 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
         }
     }
 
+    private func describeLineCode(_ code: Int) -> String {
+        switch code {
+        case 0: return "White (0)"
+        case 1: return "Right Black (1)"
+        case 2: return "Left Black (2)"
+        case 3: return "Both Black (3)"
+        default: return "Unknown (\(code))"
+        }
+    }
+
     private func parseTelemetryPacket(_ packet: String) -> CutebotTelemetry {
         let clean = packet.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.hasPrefix("DIST:") {
-            let cm = Int(clean.dropFirst(5)) ?? 0
+        if clean.hasPrefix("ALL:") {
+            let parts = clean.dropFirst(4).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let dist = parts.count > 0 ? Int(parts[0]) ?? 0 : 0
+            let lineCode = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+            let ax = parts.count > 2 ? Int(parts[2]) ?? 0 : 0
+            let ay = parts.count > 3 ? Int(parts[3]) ?? 0 : 0
+            let az = parts.count > 4 ? Int(parts[4]) ?? 0 : 0
+            let light = parts.count > 5 ? Int(parts[5]) ?? 0 : 0
+            let temp = parts.count > 6 ? Int(parts[6]) ?? 0 : 0
+            return .all(
+                distanceCm: dist,
+                lineCode: lineCode,
+                lineDescription: describeLineCode(lineCode),
+                accelX: ax,
+                accelY: ay,
+                accelZ: az,
+                lightLevel: light,
+                temperatureCelsius: temp
+            )
+        } else if clean.hasPrefix("DIST:") {
+            let cm = Int(clean.dropFirst(5).trimmingCharacters(in: .whitespaces)) ?? 0
             return .distance(cm: cm)
         } else if clean.hasPrefix("LINE:") {
-            let code = Int(clean.dropFirst(5)) ?? 0
-            let desc: String
-            switch code {
-            case 0: desc = "White (0)"
-            case 1: desc = "Right Black (1)"
-            case 2: desc = "Left Black (2)"
-            case 3: desc = "Both Black (3)"
-            default: desc = "Unknown (\(code))"
-            }
-            return .lineTracker(code: code, description: desc)
-        } else if clean.hasPrefix("COMPASS:") {
-            let deg = Int(clean.dropFirst(8)) ?? 0
-            return .compass(degrees: deg)
+            let code = Int(clean.dropFirst(5).trimmingCharacters(in: .whitespaces)) ?? 0
+            return .lineTracker(code: code, description: describeLineCode(code))
+        } else if clean.hasPrefix("YAW:") {
+            let deg = Int(clean.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0
+            return .yaw(degrees: deg)
+        } else if clean.hasPrefix("MAG:") {
+            let coords = clean.dropFirst(4).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let x = coords.count > 0 ? Int(coords[0]) ?? 0 : 0
+            let y = coords.count > 1 ? Int(coords[1]) ?? 0 : 0
+            let z = coords.count > 2 ? Int(coords[2]) ?? 0 : 0
+            return .magneticForce(x: x, y: y, z: z)
         } else if clean.hasPrefix("ACCEL:") {
-            let coords = clean.dropFirst(6).split(separator: ",")
+            let coords = clean.dropFirst(6).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             let x = coords.count > 0 ? Int(coords[0]) ?? 0 : 0
             let y = coords.count > 1 ? Int(coords[1]) ?? 0 : 0
             let z = coords.count > 2 ? Int(coords[2]) ?? 0 : 0
             return .acceleration(x: x, y: y, z: z)
         } else if clean.hasPrefix("LIGHT:") {
-            let level = Int(clean.dropFirst(6)) ?? 0
+            let level = Int(clean.dropFirst(6).trimmingCharacters(in: .whitespaces)) ?? 0
             return .lightLevel(level: level)
         } else if clean.hasPrefix("TEMP:") {
-            let temp = Int(clean.dropFirst(5)) ?? 0
+            let temp = Int(clean.dropFirst(5).trimmingCharacters(in: .whitespaces)) ?? 0
             return .temperature(celsius: temp)
+        } else if clean.hasPrefix("ZEROED") {
+            return .zeroed
         } else if clean.hasPrefix("PONG") {
             return .pong
         }
@@ -264,9 +360,15 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
     }
 
     // ==========================================
-    // Transmission
+    // Transmission & Automated BLE Queue Throttler
     // ==========================================
-    public func sendRawCommand(_ command: String) {
+    private func isMotorCommand(_ command: String) -> Bool {
+        let cmd = command.split(separator: ",", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return cmd == "F" || cmd == "B" || cmd == "L" || cmd == "R" ||
+            cmd == "ML" || cmd == "MR" || cmd == "MS" || cmd == "AUTO_STRAIGHT"
+    }
+
+    private func writeImmediate(_ command: String) {
         guard let targetPeripheral = targetPeripheral,
               let rxCharacteristic = rxCharacteristic,
               let data = "\(command)#".data(using: .utf8) else {
@@ -277,15 +379,104 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
         targetPeripheral.writeValue(data, for: rxCharacteristic, type: .withoutResponse)
     }
 
+    private func scheduleFlush(delayMs: Int) {
+        if flushWorkItem != nil { return }
+        let clampedDelay = max(1, delayMs)
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.flushWorkItem = nil
+            self?.flushNextCommand()
+        }
+        flushWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(clampedDelay), execute: workItem)
+    }
+
+    private func flushNextCommand() {
+        let hasMotor = pendingMotorCommand != nil
+        let hasOther = !pendingOtherCommands.isEmpty
+        if !hasMotor && !hasOther { return }
+
+        let sendOther = (hasMotor && hasOther) ? preferOtherNext : hasOther
+        let nextCmd: String
+        if sendOther {
+            nextCmd = pendingOtherCommands.removeFirst()
+            preferOtherNext = false
+        } else {
+            nextCmd = pendingMotorCommand!
+            pendingMotorCommand = nil
+            preferOtherNext = true
+        }
+
+        lastWriteTime = Date()
+        if pendingMotorCommand != nil || !pendingOtherCommands.isEmpty {
+            scheduleFlush(delayMs: throttleIntervalMs)
+        }
+        writeImmediate(nextCmd)
+    }
+
+    public func sendRawCommand(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return }
+
+        if trimmed == "S" {
+            pendingMotorCommand = nil
+            lastWriteTime = Date()
+            if pendingOtherCommands.isEmpty {
+                flushWorkItem?.cancel()
+                flushWorkItem = nil
+            }
+            writeImmediate("S")
+            return
+        }
+
+        let now = Date()
+        let elapsedMs: Int
+        if let last = lastWriteTime {
+            elapsedMs = Int(now.timeIntervalSince(last) * 1000.0)
+        } else {
+            elapsedMs = throttleIntervalMs
+        }
+
+        let hasBacklog = pendingMotorCommand != nil || !pendingOtherCommands.isEmpty
+        if elapsedMs >= throttleIntervalMs && !hasBacklog {
+            lastWriteTime = now
+            writeImmediate(trimmed)
+            return
+        }
+
+        if isMotorCommand(trimmed) {
+            pendingMotorCommand = trimmed
+        } else {
+            if !(trimmed.hasPrefix("?") && pendingOtherCommands.contains(trimmed)) {
+                if pendingOtherCommands.count >= CutebotController.maxOtherQueueSize {
+                    pendingOtherCommands.removeFirst()
+                }
+                pendingOtherCommands.append(trimmed)
+            }
+        }
+        scheduleFlush(delayMs: throttleIntervalMs - elapsedMs)
+    }
+
     // ==========================================
     // Movement Controls
     // ==========================================
     public func moveForward(speed: Int = 50) {
-        speed == 50 ? sendRawCommand("F") : sendRawCommand("F,\(speed)")
+        if steeringTrim != 0 {
+            let left = min(100, max(-100, speed + steeringTrim))
+            let right = min(100, max(-100, speed - steeringTrim))
+            sendRawCommand("MS,\(left),\(right)")
+        } else {
+            speed == 50 ? sendRawCommand("F") : sendRawCommand("F,\(speed)")
+        }
     }
 
     public func moveBackward(speed: Int = 50) {
-        speed == 50 ? sendRawCommand("B") : sendRawCommand("B,\(speed)")
+        if steeringTrim != 0 {
+            let left = min(100, max(-100, -speed - steeringTrim))
+            let right = min(100, max(-100, -speed + steeringTrim))
+            sendRawCommand("MS,\(left),\(right)")
+        } else {
+            speed == 50 ? sendRawCommand("B") : sendRawCommand("B,\(speed)")
+        }
     }
 
     public func turnLeft(speed: Int = 50) {
@@ -310,6 +501,15 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
 
     public func setMotorSpeeds(left: Int, right: Int) {
         sendRawCommand("MS,\(left),\(right)")
+    }
+
+    // Heading stabilization & tare
+    public func tareHeading() {
+        sendRawCommand("TARE")
+    }
+
+    public func autoStraight(speed: Int = 50) {
+        sendRawCommand("AUTO_STRAIGHT,\(speed)")
     }
 
     // ==========================================
@@ -384,6 +584,10 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
     // ==========================================
     // Sensor Requests
     // ==========================================
+    public func requestAllTelemetry() {
+        sendRawCommand("?ALL")
+    }
+
     public func requestDistance() {
         sendRawCommand("?DIST")
     }
@@ -392,8 +596,12 @@ public class CutebotController: NSObject, ObservableObject, CBCentralManagerDele
         sendRawCommand("?LINE")
     }
 
-    public func requestCompass() {
-        sendRawCommand("?COMPASS")
+    public func requestYaw() {
+        sendRawCommand("?YAW")
+    }
+
+    public func requestMagneticForce() {
+        sendRawCommand("?MAG")
     }
 
     public func requestAcceleration() {

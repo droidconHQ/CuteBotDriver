@@ -13,10 +13,10 @@ We are challenging developers across every ecosystem—**Android**, **iOS**, **F
 Using Bluetooth Low Energy (BLE), you will build a mobile application to steer and navigate an Elecfreaks Cutebot robot car around the official race track (printed directly on the floor in the workshop area) in the shortest adjusted lap time.
 
 * **Choose Your Weapon:** Build in whichever mobile framework you love most! We provide complete starter projects and production-ready BLE API drivers for:
-  * 🤖 **Android** (Kotlin + Jetpack Compose): [`CutebotAndroidSample`](file:///CutebotAndroidSample) & [`AndroidApi.kt`](file:///AndroidApi.kt)
-  * 🍏 **iOS** (Swift + SwiftUI + CoreBluetooth): [`CutebotIosSample`](file:///CutebotIosSample) & [`IosApi.swift`](file:///IosApi.swift)
-  * 💙 **Flutter** (Dart + Material 3): [`CuteBotFlutterSample`](file:///CuteBotFlutterSample) & [`FlutterApi.dart`](file:///FlutterApi.dart)
-  * ⚛️ **React Native** (TypeScript + `react-native-ble-plx`): [`CutebotReactNativeSample`](file:///CutebotReactNativeSample) & [`ReactNativeApi.ts`](file:///ReactNativeApi.ts)
+  * 🤖 **Android** (Kotlin + Jetpack Compose): [`CutebotAndroidSample`](CutebotAndroidSample) & [`AndroidApi.kt`](AndroidApi.kt)
+  * 🍏 **iOS** (Swift + SwiftUI + CoreBluetooth): [`CutebotIosSample`](CutebotIosSample) & [`IosApi.swift`](IosApi.swift)
+  * 💙 **Flutter** (Dart + Material 3): [`CuteBotFlutterSample`](CuteBotFlutterSample) & [`FlutterApi.dart`](FlutterApi.dart)
+  * ⚛️ **React Native** (TypeScript + `react-native-ble-plx`): [`CutebotReactNativeSample`](CutebotReactNativeSample) & [`ReactNativeApi.ts`](ReactNativeApi.ts)
 * **The Goal:** Complete the floor-printed race track course in the shortest time.
 * **The Contest Duration:** The event runs **across all three days of the conference**! You can test, tune, and refine your code on the official test robots throughout Wednesday, Thursday, and Friday.
 
@@ -124,7 +124,7 @@ The Cutebot uses the Nordic UART Service over standard BLE:
 | :--- | :--- | :--- |
 | **Nordic UART Service** | `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` | Primary GATT Service |
 | **RX Characteristic** | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | **Write Without Response**: Phone sends commands to robot (terminated with `#`) |
-| **TX Characteristic** | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | **Notify**: Robot streams telemetry back to phone (terminated with `#\n`) |
+| **TX Characteristic** | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | **Indicate / Notify**: Robot streams telemetry back to phone (terminated with `#\n`) |
 
 ---
 
@@ -207,7 +207,7 @@ Keep these hardware quirks and connection tips in mind while tuning your app for
    * **Fix:** Throttle motor commands to **50ms – 100ms** intervals and round-robin your telemetry queries (e.g., query `?LINE` on frame 1, `?DIST` on frame 2).
 
 4. **📱 Platform-Specific Connection Quirks**
-   * **iOS:** Do **not** look for the robot in iOS System Settings > Bluetooth (iOS intentionally filters out standard raw GATT UART peripherals). Connect directly from inside the app's scanner.
+   * **iOS:** Do **not** look for the robot in iOS System Settings > Bluetooth (iOS intentionally filters out standard raw GATT UART peripherals). Connect directly from inside the app's scanner using the **5-letter robot ID** (e.g., `povap`) rather than the hardware MAC address (CoreBluetooth does not expose MACs).
    * **Android:** Ensure **Location Services (GPS) is turned ON** in your quick settings (required by Android OS for BLE beacon discovery) and grant `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` permissions.
 
 ---
@@ -224,7 +224,7 @@ Keep these hardware quirks and connection tips in mind while tuning your app for
    * **Android:** Open `CutebotAndroidSample/` in Android Studio.
    * **iOS:** Open `CutebotIosSample/CutebotIosSample.xcodeproj` in Xcode.
    * **Flutter:** Run `flutter run` inside `CuteBotFlutterSample/robot_controller/`.
-   * **React Native:** Run `npm install` inside `CutebotReactNativeSample/`.
+   * **React Native:** Copy `App.tsx` and `ReactNativeApi.ts` from `CutebotReactNativeSample/` into a React Native / Expo bare project with `react-native-ble-plx` installed.
 
 3. **Pair and Test:**
    * Power on your test robot and connect from your mobile app.

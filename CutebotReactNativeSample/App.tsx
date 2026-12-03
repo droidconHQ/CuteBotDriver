@@ -23,7 +23,7 @@ export default function App(): JSX.Element {
   const [brownoutWarning, setBrownoutWarning] = useState<string | null>(null);
   const [driveSpeed, setDriveSpeed] = useState<number>(60);
   const [steeringTrim, setSteeringTrim] = useState<number>(0);
-  const [deviceAddress, setDeviceAddress] = useState<string>('C1:CA:09:FC:A1:30');
+  const [deviceAddress, setDeviceAddress] = useState<string>('');
 
   // Live Telemetry State
   const [distReading, setDistReading] = useState<string>('--');
@@ -115,14 +115,24 @@ export default function App(): JSX.Element {
   };
 
   const scanAndConnect = async () => {
+    const target = deviceAddress.trim().toLowerCase();
+    if (!target) {
+      setConnectionStatus('Enter robot 5-letter ID or MAC');
+      return;
+    }
+
+    if (Platform.OS === 'ios' && target.includes(':')) {
+      setConnectionStatus('iOS uses 5-letter Robot ID (e.g. povap), not MAC');
+      return;
+    }
+
     const hasPermission = await requestPermissions();
     if (!hasPermission) {
       Alert.alert('Permission Denied', 'Bluetooth permissions are required.');
       return;
     }
 
-    const target = deviceAddress.trim().toLowerCase();
-    setConnectionStatus(target ? `Searching for ${deviceAddress.trim()}...` : 'Scanning for micro:bit...');
+    setConnectionStatus(`Searching for ${deviceAddress.trim()}...`);
     const manager = bleManagerRef.current;
     if (!manager) return;
 
@@ -139,14 +149,12 @@ export default function App(): JSX.Element {
 
         const devId = (device.id || '').toLowerCase();
         const devName = (device.name || '').toLowerCase();
-        const isMicrobit = devName.includes('micro:bit') || devName.includes('bbc');
 
         // Match by MAC address / UUID or by robot name / 5-letter ID
         const isMatch =
           devId === target ||
           devName.includes(target) ||
-          (target.length > 0 && target.includes(devName)) ||
-          (!target && isMicrobit);
+          (devName.length > 0 && target.includes(devName));
 
         if (isMatch) {
           manager.stopDeviceScan();
@@ -219,7 +227,7 @@ export default function App(): JSX.Element {
             style={styles.textInput}
             value={deviceAddress}
             onChangeText={setDeviceAddress}
-            placeholder="e.g. C1:CA:09:FC:A1:30 or [povap]"
+            placeholder="e.g. povap (iOS/Android) or C1:CA:09:FC:A1:30 (Android)"
             autoCapitalize="characters"
             autoCorrect={false}
           />

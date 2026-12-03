@@ -4,7 +4,7 @@ Welcome to the droidcon / fluttercon Robot Workshop starter repository! This rep
 
 This setup allows you to send text commands from your smartphone app to control the robot's motors, headlights, underglow, and buzzer, as well as read real-time sensor data back.
 
-*NOTE* if you are doing this at a droidCon/FlutterCon event the robots will already be flashed with the correct Micro:bit Firmware, skip this step. (If you are updating robots from this repo, re-compile [microbitapi.js](file:///Users/zacharypowell/Documents/GitHub/CuteBotDriver/microbitapi.js) in MakeCode and update `microbit-cutebot.hex` before flashing.)
+*NOTE* if you are doing this at a droidCon/FlutterCon event the robots will already be flashed with the correct Micro:bit Firmware, skip this step. (If you are updating robots from this repo, re-compile [microbitapi.js](microbitapi.js) in MakeCode and update `microbit-cutebot.hex` before flashing.)
 
 > [!TIP]
 > 🏁 **Competing in the Robot Rally?** Check out [CONTEST.md](https://github.com/droidconHQ/CuteBotDriver/blob/main/CONTEST.md) for full competition schedule, finals track rules, penalties, and prize criteria!
@@ -131,12 +131,12 @@ Look inside the repository and client application directories for boilerplate he
 * **`CutebotAndroidSample`**: Complete Jetpack Compose native Android controller app.
 * **`CuteBotFlutterSample`**: Complete cross-platform Flutter Material 3 controller app.
 * **`CutebotIosSample`**: Complete native SwiftUI iOS controller app with nearby device scanner.
-* **`CutebotReactNativeSample`**: Complete React Native mobile controller app.
+* **`CutebotReactNativeSample`**: React Native controller sample (`App.tsx` and `ReactNativeApi.ts`, without pre-generated `android/`/`ios/` native folders)—drop into a fresh React Native or Expo bare project with `react-native-ble-plx`.
 
 ## Connecting to the Robot
 Robots ID and MAC address are written on the bottom, and they advertise over Bluetooth as: `BBC micro:bit [ID]` (for example `BBC micro:bit [povap]`).
 
-* **iOS:** Do **not** attempt to pair in iOS Settings > Bluetooth (iOS intentionally filters out standard GATT UART devices). Connect directly from within the app scanner using CoreBluetooth.
+* **iOS:** Do **not** attempt to pair in iOS Settings > Bluetooth (iOS intentionally filters out standard GATT UART devices). Connect directly from within the app scanner using CoreBluetooth, and enter the **5-letter robot ID** (e.g., `povap`) or use the scanner rather than the hardware MAC address (CoreBluetooth does not expose MACs).
 * **Android:** Ensure **Location Services (GPS) is turned ON** in your quick settings (required by Android OS for BLE scanning) and grant `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` permissions when prompted.
 
 ### Best Practices & Hardware Gotchas

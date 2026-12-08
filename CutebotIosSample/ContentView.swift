@@ -217,7 +217,7 @@ struct ContentView: View {
                             .font(.headline)
 
                         HStack(spacing: 8) {
-                            Button("Text 'NEXT'") { controller.displayText("NEXT") }
+                            Button("Text 'DCLDN'") { controller.displayText("DCLDN") }
                                 .buttonStyle(.bordered)
                             Button("Heart") { controller.displayIcon("HEART") }
                                 .buttonStyle(.bordered)

@@ -469,8 +469,8 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
                 alignment: WrapAlignment.center,
                 children: [
                   ElevatedButton(
-                    onPressed: () => controller?.displayText("NEXT"),
-                    child: const Text("Text 'NEXT'"),
+                    onPressed: () => controller?.displayText("DCLDN"),
+                    child: const Text("Text 'DCLDN'"),
                   ),
                   ElevatedButton(
                     onPressed: () => controller?.displayIcon("HEART"),

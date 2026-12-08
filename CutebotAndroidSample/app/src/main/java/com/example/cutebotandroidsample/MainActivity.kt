@@ -405,8 +405,8 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                Button(onClick = { activeGatt?.let { CutebotController.displayText(it, "NEXT") } }) {
-                    Text("Text 'NEXT'")
+                Button(onClick = { activeGatt?.let { CutebotController.displayText(it, "DCLDN") } }) {
+                    Text("Text 'DCLDN'")
                 }
                 Button(onClick = { activeGatt?.let { CutebotController.displayIcon(it, "HEART") } }) {
                     Text("Heart")

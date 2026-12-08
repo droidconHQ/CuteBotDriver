@@ -411,8 +411,8 @@ export default function App(): JSX.Element {
           <View style={styles.buttonRow}>
             <TouchableOpacity
               style={styles.actionButton}
-              onPress={() => controller?.displayText('NEXT')}>
-              <Text style={styles.actionButtonText}>Text 'NEXT'</Text>
+              onPress={() => controller?.displayText('DCLDN')}>
+              <Text style={styles.actionButtonText}>Text 'DCLDN'</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.actionButton}

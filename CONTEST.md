@@ -1,10 +1,8 @@
-# 🏁 The Next App Robot Rally 2026
+# 🏁 The droidcon London Robot Rally 2026
 
-Welcome to the official **Next App Robot Rally**! ([nextappcon.com](https://www.nextappcon.com/))
+Welcome to the official **droidcon London Robot Rally**! ([london.droidcon.com](https://london.droidcon.com/))
 
 We are challenging developers across every ecosystem—**Android**, **iOS**, **Flutter**, and **React Native**—to take our custom-built Elecfreaks Cutebot robot car platform and code the fastest, smartest, and most innovative mobile controller app to conquer our race track printed on the floor.
-
-![Robot Rally Race Track & Booth Area](images/race_booth_area.jpg)
 
 ---
 
@@ -18,7 +16,7 @@ Using Bluetooth Low Energy (BLE), you will build a mobile application to steer a
   * 💙 **Flutter** (Dart + Material 3): [`CuteBotFlutterSample`](CuteBotFlutterSample) & [`FlutterApi.dart`](FlutterApi.dart)
   * ⚛️ **React Native** (TypeScript + `react-native-ble-plx`): [`CutebotReactNativeSample`](CutebotReactNativeSample) & [`ReactNativeApi.ts`](ReactNativeApi.ts)
 * **The Goal:** Complete the floor-printed race track course in the shortest time.
-* **The Contest Duration:** The event runs **across all three days of the conference**! You can test, tune, and refine your code on the official test robots throughout Wednesday, Thursday, and Friday.
+* **The Contest Duration:** The event runs **across both days of the conference**! You can test, tune, and refine your code on the official test robots throughout Thursday and Friday.
 
 > [!WARNING]
 > ### 🛑 STRICT ROBOT POLICY: Robots Never Leave the Workshop Area!
@@ -28,14 +26,13 @@ Using Bluetooth Low Energy (BLE), you will build a mobile application to steer a
 
 ## 📅 Schedule of Events
 
-The challenge runs throughout Next App DevCon, culminating in the live championship races on Friday afternoon:
+The challenge runs throughout droidcon London, culminating in the live championship races on Friday afternoon during the final break:
 
 | Day & Time | Event | Location | Details |
 | :--- | :--- | :--- | :--- |
-| **Wednesday** (All Day) | **Hack & Test Kickoff** | Robot Rally booth area | Pick up a robot, pair over Bluetooth, and test baseline steering. |
-| **Thursday** (All Day) | **Open Track Practice & Tuning** | Robot Rally booth area | Practice cornering, calibrate line sensors, and fine-tune motor throttling. |
-| **Friday Morning** | **Qualifying & Final Polish** | Robot Rally booth area | Final test laps, qualifying check-ins, and race roster registration. |
-| **Friday Afternoon** *2:30pm* | **🏁 The Robot Rallye Finals** | Robot Rally booth area | **Official timed trials!** Live leaderboard, judge evaluations, and awards ceremony. |
+| **Thursday** (All Day) | **Hack, Test & Track Practice** | Robot Rally booth area | Pick up a robot, pair over Bluetooth, and test steering, line sensors, and motor throttling. |
+| **Friday** (Morning & Early Afternoon) | **Qualifying & Final Polish** | Robot Rally booth area | Practice cornering, fine-tune your controller, and register your team for the finals. |
+| **Friday** *4:15pm (Last Break)* | **🏁 The Robot Rally Finals** | Robot Rally booth area | **Official timed trials!** Live leaderboard, judge evaluations, and awards ceremony. |
 
 > [!IMPORTANT]
 > During the official finals, each team will have **one timed attempt**. Make it count!
@@ -70,12 +67,9 @@ During the official championship finals, the following rules, robot allocations,
 
 Winners are determined by the lowest **Adjusted Lap Time** (Raw Time + Penalties minus Earned Bonus Deductions):
 
-* 🥇 **1st Place:** 1st Place Trophy + LEGO Set (NASA Hubble Space Telescope) + your very own Elecfreaks Cutebot Robot Kit!
-* 🥈 **2nd Place:** 2nd Place Trophy + Official Elecfreaks Cutebot Robot Kit + Conference Swag Pack.
+* 🥇 **1st Place:** 1st Place Trophy + LEGO Set + your very own Elecfreaks Cutebot Robot Kit!
+* 🥈 **2nd Place:** 2nd Place Trophy + Official Elecfreaks Cutebot Robot Kit.
 * 🥉 **3rd Place:** 3rd Place Trophy + Official Elecfreaks Cutebot Robot Kit.
-* 🎖️ **Judge's Innovation Award:** Special prize for the most creative UI, telemetry visualization, or autonomous line-following capability!
-
-![Robot Rally 1st, 2nd, and 3rd Prize Trophies and 1st Prize LEGO](images/contest_prizes.jpg)
 
 ---
 

@@ -2,15 +2,21 @@ package com.example.cutebotandroidsample
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +37,10 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
 
     private var activeGatt: BluetoothGatt? by mutableStateOf(null)
+    private var currentGatt: BluetoothGatt? = null
+    private var activeScanCallback: ScanCallback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var scanTimeoutRunnable: Runnable? = null
     private var connectionStatus by mutableStateOf("Disconnected")
     private var brownoutWarning by mutableStateOf<String?>(null)
 
@@ -52,14 +62,26 @@ class MainActivity : ComponentActivity() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                currentGatt = gatt
                 runOnUiThread {
                     CutebotController.notifyConnected()
                     connectionStatus = "Connected! Discovering services..."
                 }
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                try {
+                    gatt.close()
+                } catch (_: Exception) {
+                }
+                if (currentGatt == gatt) {
+                    currentGatt = null
+                }
                 runOnUiThread {
-                    connectionStatus = "Disconnected"
+                    connectionStatus = if (status == BluetoothGatt.GATT_SUCCESS) {
+                        "Disconnected"
+                    } else {
+                        "Disconnected (code $status)"
+                    }
                     activeGatt = null
                     CutebotController.notifyDisconnected(intentional = false)
                 }
@@ -176,10 +198,41 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("MissingPermission")
+    private fun stopActiveScan() {
+        scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        scanTimeoutRunnable = null
+        val callback = activeScanCallback ?: return
+        activeScanCallback = null
+        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val scanner = bluetoothManager.adapter?.bluetoothLeScanner ?: return
+        try {
+            scanner.stopScan(callback)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeCurrentGatt() {
+        val gatt = currentGatt
+        currentGatt = null
+        activeGatt = null
+        if (gatt != null) {
+            try {
+                gatt.disconnect()
+            } catch (_: Exception) {
+            }
+            try {
+                gatt.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun connectToRobot(address: String) {
-        val normalized = address.trim().uppercase()
-        if (normalized.isEmpty()) {
-            connectionStatus = "Enter Robot MAC Address"
+        val trimmed = address.trim()
+        if (trimmed.isEmpty()) {
+            connectionStatus = "Enter Robot MAC or 5-Letter ID"
             return
         }
 
@@ -190,15 +243,84 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            connectionStatus = "BLE Scanner unavailable"
+            return
+        }
+
+        stopActiveScan()
+        closeCurrentGatt()
+
+        val normalizedUpper = trimmed.uppercase()
+        val queryLower = trimmed.lowercase()
+
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (activeScanCallback !== this) return
+                val dev = result.device
+                val devAddr = dev.address ?: ""
+                val devName = dev.name ?: result.scanRecord?.deviceName ?: ""
+                val isMatch = devAddr.equals(normalizedUpper, ignoreCase = true) ||
+                    (devName.isNotEmpty() && devName.lowercase().contains(queryLower))
+
+                if (!isMatch) return
+
+                stopActiveScan()
+                val label = devName.ifEmpty { devAddr }
+                runOnUiThread {
+                    connectionStatus = "Connecting to $label..."
+                }
+                try {
+                    currentGatt = dev.connectGatt(
+                        this@MainActivity,
+                        false,
+                        gattCallback,
+                        BluetoothDevice.TRANSPORT_LE
+                    )
+                } catch (_: SecurityException) {
+                    runOnUiThread {
+                        connectionStatus = "Bluetooth permission denied!"
+                    }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (activeScanCallback !== this) return
+                stopActiveScan()
+                runOnUiThread {
+                    connectionStatus = "BLE Scan Failed (code $errorCode)"
+                }
+            }
+        }
+
+        val timeoutRunnable = Runnable {
+            if (activeScanCallback === callback) {
+                stopActiveScan()
+                connectionStatus = "Robot '$trimmed' not found (check power/range)"
+            }
+        }
+
+        activeScanCallback = callback
+        scanTimeoutRunnable = timeoutRunnable
+        connectionStatus = "Scanning for $trimmed..."
+
         try {
-            val device = adapter.getRemoteDevice(normalized)
-            connectionStatus = "Connecting..."
-            device.connectGatt(this, false, gattCallback)
-        } catch (_: IllegalArgumentException) {
-            connectionStatus = "Invalid MAC format (AA:BB:CC:DD:EE:FF)"
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(null, settings, callback)
+            mainHandler.postDelayed(timeoutRunnable, 8000L)
         } catch (_: SecurityException) {
+            stopActiveScan()
             connectionStatus = "Bluetooth permission denied!"
         }
+    }
+
+    override fun onDestroy() {
+        stopActiveScan()
+        closeCurrentGatt()
+        super.onDestroy()
     }
 
     @Composable
@@ -261,8 +383,8 @@ class MainActivity : ComponentActivity() {
             OutlinedTextField(
                 value = deviceAddress,
                 onValueChange = { deviceAddress = it },
-                label = { Text("Robot MAC Address") },
-                placeholder = { Text("e.g. C1:CA:09:FC:A1:30") },
+                label = { Text("Robot MAC Address or 5-Letter ID") },
+                placeholder = { Text("e.g. C1:CA:09:FC:A1:30 or povap") },
                 modifier = Modifier.fillMaxWidth()
             )
 

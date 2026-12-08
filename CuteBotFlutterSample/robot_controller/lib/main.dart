@@ -140,7 +140,6 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
 
     try {
       await FlutterBluePlus.startScan(
-        withServices: [Guid(CutebotController.uartServiceUuid)],
         timeout: const Duration(seconds: 8),
       );
       return await completer.future.timeout(
@@ -194,20 +193,15 @@ class _RobotControllerScreenState extends State<RobotControllerScreen> {
     });
 
     try {
-      BluetoothDevice? device;
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && isMac) {
-        device = BluetoothDevice.fromId(deviceAddress.toUpperCase());
-      } else {
+      setState(() {
+        connectionStatus = "Scanning for $deviceAddress...";
+      });
+      final device = await _findDeviceByScan(deviceAddress);
+      if (device == null) {
         setState(() {
-          connectionStatus = "Scanning for $deviceAddress...";
+          connectionStatus = "Robot '$deviceAddress' not found";
         });
-        device = await _findDeviceByScan(deviceAddress);
-        if (device == null) {
-          setState(() {
-            connectionStatus = "Robot '$deviceAddress' not found";
-          });
-          return;
-        }
+        return;
       }
 
       await device.connect(autoConnect: false);

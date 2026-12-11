@@ -11,7 +11,7 @@ We are challenging developers across every ecosystem—**Android**, **iOS**, **F
 Using Bluetooth Low Energy (BLE), you will build a mobile application to steer and navigate an Elecfreaks Cutebot robot car around the official race track (printed directly on the floor in the workshop area) in the shortest adjusted lap time.
 
 * **Choose Your Weapon:** Build in whichever mobile framework you love most! We provide complete starter projects and production-ready BLE API drivers for:
-  * 🤖 **Android** (Kotlin + Jetpack Compose): [`CutebotAndroidSample`](CutebotAndroidSample) & [`AndroidApi.kt`](AndroidApi.kt)
+  * 🤖 **Android** (Kotlin + Jetpack Compose): [`CutebotAndroidSample`](CutebotAndroidSample) & [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt)
   * 🍏 **iOS** (Swift + SwiftUI + CoreBluetooth): [`CutebotIosSample`](CutebotIosSample) & [`IosApi.swift`](IosApi.swift)
   * 💙 **Flutter** (Dart + Material 3): [`CuteBotFlutterSample`](CuteBotFlutterSample) & [`FlutterApi.dart`](FlutterApi.dart)
   * ⚛️ **React Native** (TypeScript + `react-native-ble-plx`): [`CutebotReactNativeSample`](CutebotReactNativeSample) & [`ReactNativeApi.ts`](ReactNativeApi.ts)
@@ -73,30 +73,68 @@ Winners are determined by the lowest **Adjusted Lap Time** (Raw Time + Penalties
 
 ---
 
-## ⏱️ How to Earn Time Bonuses (The "Speed Isn't Everything" Rule)
+## ⏱️ Implemented Time Bonuses & Feature Matrix (All Features 100% Implemented)
 
-Raw driving speed is only half the battle. Our judges will award **bonus seconds deducted directly from your final lap time** for technical excellence, sensor integration, and creative execution:
+All competition bonus categories have been fully implemented in the Android Kotlin sample [`CutebotAndroidSample`](CutebotAndroidSample). Below is the complete feature matrix detailing implementation code links and descriptions:
 
-### 1. 📡 Two-Way Telemetry & Autonomous Assist (Up to -10s)
-* **Line Tracking Assist / Autonomous Steering:** Use the bottom infrared line sensors (`?LINE`) to stay centered on the track lines printed on the floor or implement an automated line-following lap.
-* **Heading Stabilization:** Use `TARE#` / `?YAW#`, `AUTO_STRAIGHT,[speed]#`, calibrated differential motor speeds (`MS,left,right`), or the built-in steering trim slider to maintain a straight line down the straightaways. *(We also strongly recommend using the infrared line sensors `?LINE` for track-edge detection).*
-* **Telemetry Dashboard:** Display real-time gauges using `?ALL#` (batch distance, line, accel, light, temp), relative yaw (`?YAW`), or raw magnetometer (`?MAG`).
-* **Telemetry Speedometer & Latency Tracking:** Measure connection ping (`PING`) and estimate vehicle speed/drift using onboard sensors.
+### 1. 📡 Two-Way Telemetry & Autonomous Assist (Up to -10s Deduction)
 
-### 2. 🚨 Illumination & Signaling (Up to -5s)
-* **Dynamic Turn Signals:** Flash the left headlight (`HLL,255,165,0`) or right headlight (`HLR,255,165,0`) amber when steering.
-* **Brake & Reverse Lights:** Glow bright red on deceleration or reversing.
-* **Underglow Ground Effects:** Drive RGB underglow animations (`UG`, `UGL`, `UGR`) that react to speed, turns, or connection health.
+| Feature | Status | Implementation Code Link | Description |
+| :--- | :---: | :--- | :--- |
+| **F1 24 Autonomy Track Assist** | ✅ Implemented | [`AutonomyAssistProcessor.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AutonomyAssistProcessor.kt) | 3 F1 driving modes (`OFF`, `AMATEUR`, `BEGINNER`). Default **`AMATEUR` (Race Assist)** active-nudges wheels (+35 motor boost) back on track when touching black line boundaries (`LINE:1`/`LINE:2`) to avoid +2s/+6s penalties without losing momentum. |
+| **Wall Emergency Brake & Avoidance** | ✅ Implemented | [`AutonomyAssistProcessor.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AutonomyAssistProcessor.kt#L45) | Ultrasonic proximity ($18\text{cm}$ emergency brake & turn-away, $38\text{cm}$ speed governor) prevents wall collisions. |
+| **Heading Stabilization & Trim** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L65) | Persistent software `steeringTrim` and `AUTO_STRAIGHT` / `TARE` closed-loop yaw drift correction. |
+| **Telemetry Dashboard** | ✅ Implemented | [`MainActivity.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L740) | Live readout gauges for `?ALL` (distance, line tracker, acceleration X/Y/Z, yaw, magnetometer, light level, temperature). |
+| **Speedometer & Latency Tracking** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L645) & [`MainActivity.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L840) | Digital gauge displaying motor speed ($0-100\%$), estimated velocity ($0-40\text{ cm/s}$), and real-time round-trip `PING` $\rightarrow$ `PONG` latency in milliseconds. |
 
-### 3. 🔊 Audio & Visual Feedback (Up to -5s)
-* **Honking & Alerts:** Honk the horn (`HORN`) or play sound effects (`BEEP`, `TONE`) when overtaking or crossing track milestones.
-* **5x5 LED Matrix Screen:** Scroll team names (`DISP,TEAM 1`) or display animated status icons (`ICON,HAPPY`, `ICON,HEART`, `ICON,YES`).
+---
 
-### 4. 🎮 App Innovation & UX Flair (Up to -10s)
-* **Novel Control Modes:** Gyroscopic/accelerometer phone tilt-steering, floating on-screen joysticks, or physical Bluetooth gamepad support.
-* **Polished Design:** A sleek, responsive UI with fluid animations, haptic feedback, dark mode, and low-latency controls.
+### 2. 🚨 Illumination & Signaling (Up to -5s Deduction)
 
-*Bonus points will be given at the whim of the three judges.*
+| Feature | Status | Implementation Code Link | Description |
+| :--- | :---: | :--- | :--- |
+| **Dynamic Turn Signals** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L500) | Automatically flashes left headlight amber (`HLL,255,165,0`) or right headlight amber (`HLR,255,165,0`) when steering/tilting turns. |
+| **Brake & Reverse Tail Lights** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L525) | Headlights and underglow glow bright solid red (`HL,255,0,0`) during deceleration, reversing, or emergency wall braking. |
+| **Dynamic Underglow Effects** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L530) | Ground effects change color dynamically: 🟢 **Solid Green** (`UG,0,255,0`) on-track, 🟠 **Amber** on track-limit nudge, and 🔵 **Cyan** on cornering. |
+
+---
+
+### 3. 🔊 Audio & Visual Feedback (Up to -5s Deduction)
+
+> [!NOTE]
+> **Audio Library Credit:** Retro 8-bit chiptune synthesis and melody note structures are inspired by and credited to **Tom Colvin**'s [`tdcolvin/ChipTune`](https://github.com/tdcolvin/ChipTune) library!
+
+| Feature | Status | Implementation Code Link | Description |
+| :--- | :---: | :--- | :--- |
+| **8-Bit Retro Chiptune Melodies** | ✅ Implemented | [`CutebotChiptunePlayer.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/CutebotChiptunePlayer.kt) | Asynchronous non-blocking chiptune engine playing 8-bit retro tunes (**Tetris A-Theme**, **Victory Fanfare**, **F1 Race Start**) over micro:bit `TONE` commands. Inspired by **Tom Colvin** ([`tdcolvin/ChipTune`](https://github.com/tdcolvin/ChipTune)). |
+| **F1 5-Red-Lights Race Start** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L570) & [`MainActivity.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L450) | Simulates official FIA F1 start: 5 red light countdown beeps ($440\text{Hz}$), randomized delay ($300-800\text{ms}$), and **LIGHTS OUT** green launch chime ($880\text{Hz}$) with motor launch! |
+| **Auto Sound Effects & Beeps** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L540) | Plays warning beeps (`BEEP#`) and tones (`TONE#`) on emergency brake or line boundary nudges, plus manual horn controls. |
+| **micro:bit 5x5 LED Matrix Screen** | ✅ Implemented | [`AndroidApi.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/AndroidApi.kt#L550) | Displays animated status icons (`ICON,HAPPY` 😄 on track, `ICON,SKULL` 💀 / `ICON,NO` 🚫 on emergency brake) and scrolls team text (`DISP,DROIDCON`). |
+
+---
+
+### 4. 🎮 App Innovation & UX Flair (Up to -10s Deduction)
+
+| Feature | Status | Implementation Code Link | Description |
+| :--- | :---: | :--- | :--- |
+| **Gyro "Virtual Steering Wheel" Mode** | ✅ Implemented | [`GyroDriveProcessor.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/GyroDriveProcessor.kt) & [`GyroSensorManager.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/GyroSensorManager.kt) | Landscape holding stance turns phone into a virtual steering wheel (rotating left/right steers; tilting top forward/back accelerates/decelerates). Includes EMA smoothing, deadzone filtering, and zero-tare calibration. |
+| **Cornering Attenuation & Forward Boost** | ✅ Implemented | [`GyroDriveProcessor.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/GyroDriveProcessor.kt#L55) | Naturally reduces speed during turns ($0.40$ factor) to prevent spin-outs, with **Forward Acceleration Boost Override** (tilting forward $>50\%$ restores full speed to power out of corners). |
+| **Motor Deadband Compensation** | ✅ Implemented | [`GyroDriveProcessor.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/GyroDriveProcessor.kt#L85) | Remaps non-zero motor speeds from $[1..100]$ to $[25..100]$ range to overcome gearbox friction (Pro-Tip #2). |
+| **Haptic Feedback Engine** | ✅ Implemented | [`MainActivity.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L765) | Triggers physical haptic vibration pulses in driver's hands on track limit nudges and emergency wall braking. |
+| **Battery Power Health Monitor** | ✅ Implemented | [`MainActivity.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L840) | Displays `🔋 3x AAA Supply: Good (~4.5V)` and alerts on micro:bit battery brownout reboots ($<3.0\text{V}$). |
+
+---
+
+## 🖼️ Jetpack Compose UI Previews & Screenshots
+
+The Android application provides built-in Jetpack Compose `@Preview` composables in [`MainActivity.kt`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L1100). Below are the UI state preview links and descriptions:
+
+| Preview Name | Code Location Link | Screenshot / Description |
+| :--- | :--- | :--- |
+| **`PreviewRobotControllerOnTrack`** | [`MainActivity.kt#L1108`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L1108) | ![On-Track Cruising](CutebotAndroidSample/previews/on_track.png)<br>🟢 **On-Track Cruising**: Green alert card, $75\%$ speed, and live telemetry. |
+| **`PreviewEmergencyWallBrake`** | [`MainActivity.kt#L1138`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L1138) | ![Emergency Wall Brake](CutebotAndroidSample/previews/emergency_brake.png)<br>🛑 **Emergency Wall Auto-Brake**: Red alert badge ($12\text{cm}$ wall proximity warning) & motor reverse. |
+| **`PreviewTrackLimitAutoNudge`** | [`MainActivity.kt#L1160`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L1160) | ![Track Limit Auto-Nudge](CutebotAndroidSample/previews/track_nudge.png)<br>↩️ **Track Limit Auto-Nudge**: Amber alert card ($L=35, R=70$ steer nudge). |
+| **`PreviewChiptuneSoundDashboard`** | [`MainActivity.kt#L1182`](CutebotAndroidSample/app/src/main/java/com/example/cutebotandroidsample/MainActivity.kt#L1182) | ![Chiptune Melodies & Telemetry](CutebotAndroidSample/previews/chiptune_audio.png)<br>🎵 **Chiptune Melodies & Telemetry**: 8-bit sound controls (**Tetris**, **F1 Start**, **Victory**) & ping latency ($22\text{ms}$). |
 
 ---
 

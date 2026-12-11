@@ -15,6 +15,8 @@ class TelemetryParsingTest {
         CutebotController.onTelemetry = null
         CutebotController.onBrownoutWarning = null
         CutebotController.rawWriteOverride = null
+        CutebotController.autoLightingEnabled = false
+        CutebotController.lastWriteTimeMs = 0L
         CutebotController.steeringTrim = 0
         CutebotController.throttleIntervalMs = 70L
         CutebotController.currentTimeProvider = { System.currentTimeMillis() }
